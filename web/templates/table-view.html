@@ -630,17 +630,27 @@
         {{range .TaskBoardLanes}}
         {{$lane := .}}
         <section
-          class="ui-card ui-task-board-lane{{if $lane.CanDrop}} is-droppable{{end}}{{if eq $lane.Value $initialLane}} is-mobile-active{{end}}"
+          class="ui-card ui-task-board-lane{{if $lane.CanDrop}} is-droppable{{end}}{{if $lane.OptIn}} is-opt-in{{end}}{{if eq $lane.Value $initialLane}} is-mobile-active{{end}}"
           data-state="{{$lane.Value}}"
           data-droppable="{{if $lane.CanDrop}}true{{else}}false{{end}}"
+          {{if $lane.OptIn}}data-opt-in="true"{{end}}
         >
           <div class="ui-task-board-lane-head">
             <div class="ui-task-board-lane-title-wrap">
               <h2 class="ui-task-board-lane-title">{{.Label}}</h2>
             </div>
             <span class="ui-badge ui-badge-neutral" data-lane-count>{{.Count}}</span>
+            {{if $lane.OptIn}}
+            <button
+              type="button"
+              class="ui-task-board-lane-toggle"
+              data-lane-toggle="{{$lane.Value}}"
+              aria-controls="taskBoardLaneBody-{{$lane.Value}}"
+              aria-expanded="{{if $.TaskBoardClosedLaneOpen}}true{{else}}false{{end}}"
+            >{{if $.TaskBoardClosedLaneOpen}}Hide{{else}}Show{{end}}</button>
+            {{end}}
           </div>
-          <div class="ui-task-board-lane-body" data-lane-body{{if eq $lane.Value "closed"}} id="taskBoardLaneBody-closed" data-closed-lane-body{{end}}>
+          <div class="ui-task-board-lane-body" data-lane-body{{if eq $lane.Value "closed"}} id="taskBoardLaneBody-closed" data-closed-lane-body{{end}}{{if and $lane.OptIn (not $.TaskBoardClosedLaneOpen)}} hidden{{end}}>
             {{range $lane.Cards}}
             {{$members := index $.TaskBoardGroupMembers .GroupID}}
             <article
@@ -1038,6 +1048,65 @@
     }
     lanes.forEach(updateLaneUI);
 
+    // The closed lane is opt-in: the server renders it collapsed unless the
+    // viewer asked for it, and the choice is stored against the person in
+    // _user_preference so it survives a new browser. It is never a drop
+    // target, because closing a task has to go through its record so a
+    // closure reason is recorded (#206).
+    function persistOptInLane(lane, open) {
+      fetch('/api/preferences/board-lane', {
+        method: 'POST',
+        keepalive: true,
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrfToken || ''
+        },
+        body: JSON.stringify({ value: open ? 'open' : 'closed' })
+      }).catch(() => {
+        // Non-fatal: the lane stays as the viewer left it for this session.
+      });
+    }
+
+    function setOptInLaneOpen(lane, open, persist) {
+      const body = laneBody(lane);
+      if (!body) return;
+      body.hidden = !open;
+      lane.classList.toggle('is-open', open);
+      const toggle = lane.querySelector('[data-lane-toggle]');
+      if (toggle) {
+        toggle.textContent = open ? 'Hide' : 'Show';
+        toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      }
+      if (persist !== false) {
+        persistOptInLane(lane, open);
+      }
+    }
+
+    const optInLanes = lanes.filter((lane) => lane.dataset.optIn === 'true');
+    optInLanes.forEach((lane) => {
+      // On a phone the lane head (and so the toggle) is hidden and the
+      // switcher is the only control, so an active lane is always open.
+      if (mobileLaneQuery.matches && lane.classList.contains('is-mobile-active')) {
+        setOptInLaneOpen(lane, true, false);
+      }
+      lane.querySelectorAll('[data-lane-toggle]').forEach((button) => {
+        button.addEventListener('click', () => {
+          const body = laneBody(lane);
+          setOptInLaneOpen(lane, !body || body.hidden);
+        });
+      });
+    });
+
+    // A page of closed tasks arrives by swapping the lane body wholesale, so
+    // the open state has to be reapplied to the fresh element.
+    document.body.addEventListener('htmx:afterSwap', (event) => {
+      const lane = event.target && event.target.closest ? event.target.closest('.ui-task-board-lane[data-opt-in="true"]') : null;
+      if (!lane) return;
+      setOptInLaneOpen(lane, true, false);
+      updateLaneUI(lane);
+    });
+
     function activateLane(value, options = {}) {
       const target = String(value || '');
       const matched = lanes.some((lane) => (lane.dataset.state || '') === target);
@@ -1055,7 +1124,17 @@
     }
 
     switcherButtons.forEach((button, key) => {
-      button.addEventListener('click', () => activateLane(key));
+      button.addEventListener('click', () => {
+        activateLane(key);
+        // On a phone the lane header is hidden and the switcher is the only
+        // control, so choosing the closed lane has to open it too.
+        const lane = lanes.find((candidate) => (candidate.dataset.state || '') === key);
+        if (lane && lane.dataset.optIn === 'true' && mobileLaneQuery.matches) {
+          // Navigation, not a preference: opening here must not rewrite what
+          // the viewer chose on a desktop.
+          setOptInLaneOpen(lane, true, false);
+        }
+      });
     });
 
     const realtimeTables = [
@@ -1177,6 +1256,7 @@
     function resetLaneHighlights() {
       lanes.forEach((lane) => {
         lane.classList.remove('is-drop-target');
+        lane.classList.remove('is-drop-blocked');
         lane.dataset.dragDepth = '0';
       });
     }
@@ -1322,6 +1402,33 @@
           clearCardDragState(activeCard);
           cleanupDragState();
         }
+      });
+    });
+
+    // Lanes that are not drop targets refuse the drop out loud. Without this
+    // the card simply snaps back and the board looks broken rather than
+    // deliberate.
+    lanes.forEach((lane) => {
+      if (lane.dataset.droppable === 'true') return;
+      lane.addEventListener('dragover', (event) => {
+        if (!draggedCard) return;
+        event.preventDefault();
+        if (event.dataTransfer) {
+          event.dataTransfer.dropEffect = 'none';
+        }
+        lane.classList.add('is-drop-blocked');
+      });
+      lane.addEventListener('dragleave', () => {
+        lane.classList.remove('is-drop-blocked');
+      });
+      lane.addEventListener('drop', (event) => {
+        if (!draggedCard) return;
+        event.preventDefault();
+        lane.classList.remove('is-drop-blocked');
+        const label = (lane.querySelector('.ui-task-board-lane-title')?.textContent || 'This lane').trim();
+        showBoardError(lane.dataset.state === 'closed'
+          ? 'Close a task from its record so a closure reason is recorded — the closed lane is not a drop target.'
+          : `${label} is not a drop target.`);
       });
     });
 

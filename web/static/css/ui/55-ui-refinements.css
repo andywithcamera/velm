@@ -1159,6 +1159,41 @@
   border-bottom: 0;
 }
 
+/* Closed lane: opt-in, so it starts collapsed and is never a drop target.
+   Dragging over it tints the edge instead of highlighting it as a target,
+   and the drop is refused with an explanation. */
+.ui-task-board-lane.is-opt-in {
+  border-style: dashed;
+}
+
+.ui-task-board-lane-body[hidden] {
+  display: none;
+}
+
+.ui-task-board-lane-toggle {
+  appearance: none;
+  background: none;
+  border: var(--edge-w) var(--edge-style) var(--border);
+  border-radius: var(--radius-pill, 999px);
+  color: var(--text-muted, rgba(0, 0, 0, 0.55));
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.7rem;
+  letter-spacing: 0.04em;
+  padding: 0.1rem 0.55rem;
+  text-transform: uppercase;
+}
+
+.ui-task-board-lane-toggle:hover,
+.ui-task-board-lane-toggle:focus-visible {
+  color: var(--text);
+  border-color: var(--border-bright);
+}
+
+.ui-task-board-lane.is-drop-blocked {
+  box-shadow: inset 0 0 0 1px var(--status-warning-border);
+}
+
 /* Closed lane: the list is no longer cut off at a fixed number, it grows by a
    page (100) each time this sentinel scrolls into view. Kept visually quiet —
    it is a loading affordance, not a control. */

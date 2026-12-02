@@ -69,7 +69,11 @@ type taskBoardLane struct {
 	Label   string
 	Count   int
 	CanDrop bool
-	Cards   []taskBoardCard
+	// OptIn lanes (closed) are rendered collapsed at the right edge and are
+	// not drop targets: closing a task has to go through the record so a
+	// closure reason is recorded (#206).
+	OptIn bool
+	Cards []taskBoardCard
 }
 
 type taskBoardItem struct {
@@ -220,6 +224,7 @@ func handleTaskBoardView(w http.ResponseWriter, r *http.Request, route tableRout
 	viewData["TaskBoardClosedLoaded"] = taskBoardLaneLoadedCount(lanes, "closed")
 	viewData["TaskBoardClosedTotal"] = taskBoardLaneTotalCount(lanes, "closed")
 	viewData["TaskBoardClosedHasMore"] = taskBoardLaneLoadedCount(lanes, "closed") < taskBoardLaneTotalCount(lanes, "closed")
+	viewData["TaskBoardClosedLaneOpen"] = resolveBoardClosedLaneOpen(ctx, userID)
 	viewData["TaskBoardListURL"] = taskBoardListURL(route)
 	viewData["TaskBoardPath"] = taskBoardURL()
 	viewData["TaskBoardResetURL"] = taskBoardResetURL(scope)
@@ -696,7 +701,10 @@ func loadTaskBoardMetadata(tableID string) taskBoardMetadata {
 				choices := make([]taskBoardChoice, 0, len(column.CHOICES))
 				for _, choice := range column.CHOICES {
 					value := normalizeTaskBoardLaneValue(choice.Value)
-					if !taskBoardShowsState(value) {
+					// Hidden states are removed ones (done, cancelled, skipped,
+					// unspecified). Opt-in states (closed) still get a lane; the
+					// lane itself decides that it starts collapsed.
+					if taskBoardStateDisposition(value) == taskBoardStateHidden {
 						continue
 					}
 					label := strings.TrimSpace(choice.Label)
@@ -1154,7 +1162,8 @@ func buildTaskBoardLanes(stateChoices []taskBoardChoice, items []taskBoardItem) 
 		lanes = append(lanes, taskBoardLane{
 			Value:   value,
 			Label:   label,
-			CanDrop: true,
+			CanDrop: taskBoardStateDisposition(value) == taskBoardStateShown,
+			OptIn:   taskBoardStateDisposition(value) == taskBoardStateOptIn,
 		})
 	}
 
@@ -1345,12 +1354,34 @@ func taskBoardLaneLabel(value string) string {
 	return humanizeTimelineIdentifier(value)
 }
 
-func taskBoardShowsState(value string) bool {
+// taskBoardDisposition says how a state relates to the board. A boolean cannot
+// express the three cases: states that are gone and must never appear, states
+// that are lanes, and states that deserve a lane only when asked for.
+type taskBoardDisposition int
+
+const (
+	taskBoardStateHidden taskBoardDisposition = iota
+	taskBoardStateShown
+	taskBoardStateOptIn
+)
+
+func taskBoardStateDisposition(value string) taskBoardDisposition {
 	switch normalizeTaskBoardLaneValue(value) {
 	case taskBoardUnspecifiedLane, "done", "cancelled", "skipped":
-		return false
+		// Removed states and rows with no state at all: no lane, ever.
+		return taskBoardStateHidden
+	case "new", "ready_to_close":
+		// Pre-#206 state names. Migration 085 rewrote every row, so these
+		// should not exist; if one survives somewhere it must not earn a
+		// lane that looks like part of the workflow.
+		return taskBoardStateHidden
+	case "closed":
+		// Closed is a real state, but an opt-in lane: work that closed this
+		// morning should stay visible without a durable column of everything
+		// that ever finished.
+		return taskBoardStateOptIn
 	default:
-		return true
+		return taskBoardStateShown
 	}
 }
 
