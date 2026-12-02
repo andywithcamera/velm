@@ -76,7 +76,8 @@ func TestNormalizeTaskBoardTypeRejectsUnknownSelection(t *testing.T) {
 
 func TestBuildTaskBoardLanesIncludesCanonicalStatesAlways(t *testing.T) {
 	// Only "ready" is defined by the column; the canonical four still
-	// render, in workflow order, droppable, even when empty.
+	// render, in workflow order, even when empty. The three live states are
+	// droppable; closed is the opt-in lane and never is.
 	choices := []taskBoardChoice{
 		{Value: "ready", Label: "Ready"},
 	}
@@ -95,8 +96,20 @@ func TestBuildTaskBoardLanesIncludesCanonicalStatesAlways(t *testing.T) {
 		if lanes[i].Value != want {
 			t.Fatalf("lane[%d] = %q, want %q", i, lanes[i].Value, want)
 		}
+		if want == "closed" {
+			if lanes[i].CanDrop {
+				t.Fatalf("lane[%d] (closed) must not be a drop target: %+v", i, lanes[i])
+			}
+			if !lanes[i].OptIn {
+				t.Fatalf("lane[%d] (closed) should be the opt-in lane", i)
+			}
+			continue
+		}
 		if !lanes[i].CanDrop {
 			t.Fatalf("lane[%d] (%s) should be droppable: %+v", i, want, lanes[i])
+		}
+		if lanes[i].OptIn {
+			t.Fatalf("lane[%d] (%s) should not be opt-in", i, want)
 		}
 	}
 	if lanes[0].Count != 2 || lanes[1].Count != 0 || lanes[2].Count != 0 || lanes[3].Count != 1 {
@@ -123,21 +136,29 @@ func TestBuildTaskBoardLanesKeepsCustomStatesAfterWorkflow(t *testing.T) {
 	}
 }
 
-func TestTaskBoardShowsStateOmitsClosedStates(t *testing.T) {
-	if !taskBoardShowsState("closed") {
-		t.Fatal("expected closed lane to be visible on /task")
+func TestTaskBoardStateDisposition(t *testing.T) {
+	// Three cases, one per disposition: removed states are hidden, closed is
+	// offered only on request, and the live workflow states are shown.
+	cases := []struct {
+		value string
+		want  taskBoardDisposition
+	}{
+		{"pending", taskBoardStateShown},
+		{"ready", taskBoardStateShown},
+		{"in_progress", taskBoardStateShown},
+		{"blocked", taskBoardStateShown},
+		{"closed", taskBoardStateOptIn},
+		{"done", taskBoardStateHidden},
+		{"cancelled", taskBoardStateHidden},
+		{"skipped", taskBoardStateHidden},
+		{"new", taskBoardStateHidden},
+		{"ready_to_close", taskBoardStateHidden},
+		{taskBoardUnspecifiedLane, taskBoardStateHidden},
 	}
-	if taskBoardShowsState("done") {
-		t.Fatal("expected done to be hidden from /task")
-	}
-	if taskBoardShowsState("cancelled") {
-		t.Fatal("expected cancelled to be hidden from /task")
-	}
-	if taskBoardShowsState("skipped") {
-		t.Fatal("expected skipped to be hidden from /task")
-	}
-	if !taskBoardShowsState("in_progress") {
-		t.Fatal("expected in_progress to remain visible on /task")
+	for _, c := range cases {
+		if got := taskBoardStateDisposition(c.value); got != c.want {
+			t.Errorf("taskBoardStateDisposition(%q) = %d, want %d", c.value, got, c.want)
+		}
 	}
 }
 

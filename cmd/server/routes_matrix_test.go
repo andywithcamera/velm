@@ -136,6 +136,7 @@ var routeAccess = map[string]accessClass{
 	"/api/preferences/theme":           accessView,
 	"/api/preferences/overlay":         accessView,
 	"/api/preferences/style":           accessView,
+	"/api/preferences/board-lane":      accessView,
 	"/api/preferences/list-view/saved": accessView,
 	"/api/form/security-preview":       accessView,
 	"/api/docs/preview":                accessView,
