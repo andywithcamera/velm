@@ -53,6 +53,10 @@ func TestLoginPageRenders(t *testing.T) {
 		"User": nil, "Theme": "velm", "CSRFToken": "csrf-token",
 		"RequestID": "req-1", "CSPNonce": "nonce-1", "Breadcrumbs": []Breadcrumb{},
 		"View": "login", "LoginNext": "",
+		// handleLoginPage always sets this from _auth_setting; the render test
+		// mirrors it so the password form (and its CSRF field) is the branch
+		// under test.
+		"PasswordLoginEnabled": true,
 	}
 	var buf bytes.Buffer
 	if err := tpl.ExecuteTemplate(&buf, "layout.html", data); err != nil {
@@ -74,5 +78,31 @@ func TestFormViewTableRowHref(t *testing.T) {
 	err := tpl.ExecuteTemplate(&buf, "form-table", data)
 	if err != nil && strings.Contains(err.Error(), "different contexts") {
 		t.Fatalf("form-table row branch context error: %v", err)
+	}
+}
+
+// TestLoginPageHidesPasswordFormWhenDisabled is the other half of
+// TestLoginPageRenders: the admin switch that turns password sign-in off must
+// remove the form from the page, not merely fail the POST.
+func TestLoginPageHidesPasswordFormWhenDisabled(t *testing.T) {
+	t.Chdir("../..")
+	tpl := parseTemplates(t)
+	data := map[string]any{
+		"Uri": "/login", "Title": "Login", "PageTitle": "Login", "Section": "Auth",
+		"AppID": "", "Menu": []any{}, "Properties": map[string]string{},
+		"User": nil, "Theme": "velm", "CSRFToken": "csrf-token",
+		"RequestID": "req-1", "CSPNonce": "nonce-1", "Breadcrumbs": []Breadcrumb{},
+		"View": "login", "LoginNext": "", "PasswordLoginEnabled": false,
+	}
+	var buf bytes.Buffer
+	if err := tpl.ExecuteTemplate(&buf, "layout.html", data); err != nil {
+		t.Fatalf("layout render failed: %v", err)
+	}
+	page := buf.String()
+	if strings.Contains(page, `action="/auth/login"`) {
+		t.Fatal("password form is still rendered while password sign-in is disabled")
+	}
+	if !strings.Contains(page, "Password sign-in is turned off") {
+		t.Fatalf("page does not explain that password sign-in is off:\n%s", page)
 	}
 }

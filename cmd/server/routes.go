@@ -204,6 +204,14 @@ func registerRoutes() {
 	http.Handle("/api/docs/article/save", withAuth(authz.PermissionWrite, http.HandlerFunc(handleSaveDocsArticle)))
 	http.Handle("/api/docs/article/archive", withAuth(authz.PermissionWrite, http.HandlerFunc(handleArchiveDocsArticle)))
 	http.Handle("/admin/access", withAuth(authz.PermissionAdmin, http.HandlerFunc(handleAccessControlPage)))
+	// Authentication settings and identity providers (issue #388). Admin-only
+	// on the same chain as the other admin pages: fresh session, audit, CSRF,
+	// admin permission.
+	http.Handle("/admin/authentication", withAuth(authz.PermissionAdmin, http.HandlerFunc(handleAuthenticationPage)))
+	http.Handle("/admin/authentication/settings", withAuth(authz.PermissionAdmin, http.HandlerFunc(handleAuthSettingsSave)))
+	http.Handle("/admin/authentication/providers", withAuth(authz.PermissionAdmin, http.HandlerFunc(handleAuthProviderSave)))
+	http.Handle("/admin/authentication/providers/{slug}/toggle", withAuth(authz.PermissionAdmin, http.HandlerFunc(handleAuthProviderToggle)))
+	http.Handle("/admin/authentication/providers/{slug}/delete", withAuth(authz.PermissionAdmin, http.HandlerFunc(handleAuthProviderDelete)))
 	http.Handle("/admin/audit", withAuth(authz.PermissionAdmin, http.HandlerFunc(handleAuditView)))
 	http.Handle("/admin/monitoring", withAuth(authz.PermissionAdmin, http.HandlerFunc(handleMonitoringView)))
 	http.Handle("/admin/scripts", withAuth(authz.PermissionAdmin, http.HandlerFunc(handleScriptsView)))

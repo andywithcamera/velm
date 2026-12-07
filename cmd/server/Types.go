@@ -26,6 +26,7 @@ var adminLinks = []MenuItem{
 	{Title: "User Preferences", Href: "/t/_user_preference"},
 	{Title: "System Properties", Href: "/t/_property"},
 	{Title: "Access Control", Href: "/admin/access"},
+	{Title: "Authentication", Href: "/admin/authentication"},
 	{Title: "System Log", Href: "/admin/audit"},
 	{Title: "Request Metrics", Href: "/admin/monitoring"},
 	{Title: "AI Providers", Href: "/t/_ai_provider"},
