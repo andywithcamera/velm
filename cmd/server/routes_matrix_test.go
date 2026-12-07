@@ -41,18 +41,24 @@ const (
 // an entry with no route fails.
 var routeAccess = map[string]accessClass{
 	// Public: reachable without a session by design.
-	"/":                   accessPublic,
-	"/health":             accessPublic,
-	"/healthz":            accessPublic,
-	"/version":            accessPublic,
-	"/static/":            accessPublic,
-	"/sw.js":              accessPublic,
-	"/offline.html":       accessPublic,
-	"/login":              accessPublic,
-	"/login/":             accessPublic,
-	"/auth/login":         accessPublic,
-	"/auth/login/":        accessPublic,
-	"/api/monitor/client": accessPublic,
+	"/":             accessPublic,
+	"/health":       accessPublic,
+	"/healthz":      accessPublic,
+	"/version":      accessPublic,
+	"/static/":      accessPublic,
+	"/sw.js":        accessPublic,
+	"/offline.html": accessPublic,
+	"/login":        accessPublic,
+	"/login/":       accessPublic,
+	"/auth/login":   accessPublic,
+	"/auth/login/":  accessPublic,
+	// Federated sign-in starts and finishes with no session: the visitor has not
+	// signed in yet, which is the entire point. The callback authorises itself
+	// by the state it stored in the session before redirecting out, and by
+	// verifying the id_token against the provider's published keys.
+	"/auth/oidc/{slug}/start":    accessPublic,
+	"/auth/oidc/{slug}/callback": accessPublic,
+	"/api/monitor/client":        accessPublic,
 	// The observability webhook authenticates by HMAC signature in the handler,
 	// so the route itself carries no session or permission gate.
 	"/api/observability/webhook": accessPublic,
@@ -169,6 +175,12 @@ var routeAccess = map[string]accessClass{
 	"/api/docs/library/archive":     accessWrite,
 	"/api/docs/article/save":        accessWrite,
 	"/api/docs/article/archive":     accessWrite,
+
+	// Account security: any signed-in user manages their own linked sign-in
+	// methods. Both handlers scope their work to the session's user id, so the
+	// view permission is the whole guard.
+	"/settings/security":        accessView,
+	"/settings/security/unlink": accessView,
 
 	// Admin: identity, roles, providers, scripts and audit surfaces.
 	"/admin/access":                                 accessAdmin,

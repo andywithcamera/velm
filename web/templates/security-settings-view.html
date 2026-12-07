@@ -1,0 +1,75 @@
+{{define "security-settings-view"}}
+<section class="ui-stack" style="max-width: 44rem; margin: 2rem auto 0;">
+  <div class="ui-panel">
+    <div class="ui-section-header">
+      <div>
+        <span class="ui-kicker">Account</span>
+        <h2 class="ui-title">Security</h2>
+        <p class="ui-section-copy">
+          Sign-in methods linked to your account. Linking a provider lets you sign
+          in with it; it never changes your password or your role.
+        </p>
+      </div>
+    </div>
+
+    {{if .StatusMessage}}
+      <div class="ui-alert ui-alert-success"><p>{{.StatusMessage}}</p></div>
+    {{end}}
+    {{if .ErrorMessage}}
+      <div class="ui-alert ui-alert-danger"><p>{{.ErrorMessage}}</p></div>
+    {{end}}
+
+    <h3 class="ui-subtitle">Linked accounts</h3>
+    {{if .Identities}}
+      <table class="ui-table">
+        <thead>
+          <tr>
+            <th scope="col">Provider</th>
+            <th scope="col">Email at provider</th>
+            <th scope="col">Linked</th>
+            <th scope="col"><span class="sr-only">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .Identities}}
+            <tr>
+              <td>{{.ProviderSlug}}</td>
+              <td>{{.Email}}</td>
+              <td>{{.CreatedAt}}</td>
+              <td>
+                <form method="POST" action="/settings/security/unlink">
+                  <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                  <input type="hidden" name="identity_id" value="{{.ID}}">
+                  <button type="submit" class="ui-btn ui-btn-danger ui-btn-sm">Unlink</button>
+                </form>
+              </td>
+            </tr>
+          {{end}}
+        </tbody>
+      </table>
+    {{else}}
+      <p class="ui-section-copy">No external provider is linked to this account yet.</p>
+    {{end}}
+
+    {{if .LinkableProviders}}
+      <h3 class="ui-subtitle">Link a provider</h3>
+      <div class="ui-stack">
+        {{range .LinkableProviders}}
+          <a class="ui-btn ui-btn-secondary" href="/auth/oidc/{{.Slug}}/start?link=1">
+            Link {{.DisplayName}}
+          </a>
+        {{end}}
+      </div>
+    {{end}}
+
+    <p class="ui-section-copy">
+      {{if .HasPassword}}
+        You can also sign in with your email and password.
+      {{else}}
+        This account has no password: it signs in only through the providers above.
+        Ask an administrator if you need password access added.
+      {{end}}
+    </p>
+  </div>
+</section>
+{{end}}
