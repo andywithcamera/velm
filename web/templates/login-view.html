@@ -9,6 +9,17 @@
       </div>
     </div>
 
+    {{if .LoginProviders}}
+      <div class="ui-stack">
+        {{range .LoginProviders}}
+          <a class="ui-btn ui-btn-secondary" href="/auth/oidc/{{.Slug}}/start?next={{$.LoginNext | urlquery}}">
+            Continue with {{.DisplayName}}
+          </a>
+        {{end}}
+      </div>
+    {{end}}
+
+    {{if .PasswordLoginEnabled}}
     <form
         method="POST"
         action="/auth/login"
@@ -54,6 +65,12 @@
             </button>
         </div>
     </form>
+    {{else}}
+      <p class="ui-section-copy">
+        Password sign-in is turned off for this instance. Use one of the sign-in
+        methods above.
+      </p>
+    {{end}}
   </div>
 </section>
 

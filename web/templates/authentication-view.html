@@ -1,0 +1,262 @@
+{{define "authentication-view"}}
+<section class="ui-stack">
+  <div class="ui-panel">
+    <div class="ui-section-header">
+      <div>
+        <span class="ui-kicker">Admin Workspace</span>
+        <h1 class="ui-title">Authentication</h1>
+        <p class="ui-section-copy">
+          Decide how people sign in to this instance: password, passkeys and
+          external identity providers, and whether anyone may create an account
+          themselves.
+        </p>
+      </div>
+      {{if .StatusMessage}}
+        <span class="ui-badge">{{.StatusMessage}}</span>
+      {{end}}
+    </div>
+    {{if .ErrorMessage}}
+      <div class="ui-alert ui-alert-danger" role="alert">{{.ErrorMessage}}</div>
+    {{end}}
+  </div>
+
+  <div class="ui-panel">
+    <div class="ui-section-header">
+      <div>
+        <h2 class="ui-section-title">Sign-in and registration</h2>
+        <p class="ui-section-copy">
+          Sign-up covers every route into a new account, including a first
+          sign-in through an external provider. Administrators can always create
+          users by hand under Access Control.
+        </p>
+      </div>
+    </div>
+
+    <form method="POST" action="/admin/authentication/settings" class="ui-stack">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+
+      <div class="ui-field">
+        <label class="ui-checkbox ui-toggle-card">
+          <input type="checkbox" name="password_login_enabled" value="1" {{if .AuthSettings.PasswordLoginEnabled}}checked{{end}}>
+          <span class="ui-toggle-visual" aria-hidden="true"></span>
+          <span class="ui-toggle-copy">Allow password sign-in</span>
+        </label>
+        <p class="ui-field-help">
+          Turning this off is refused unless an identity provider is enabled or
+          passkeys are allowed, so you cannot lock everyone out.
+        </p>
+      </div>
+
+      <div class="ui-field">
+        <label class="ui-checkbox ui-toggle-card">
+          <input type="checkbox" name="passkey_login_enabled" value="1" {{if .AuthSettings.PasskeyLoginEnabled}}checked{{end}}>
+          <span class="ui-toggle-visual" aria-hidden="true"></span>
+          <span class="ui-toggle-copy">Allow passkey sign-in</span>
+        </label>
+        <p class="ui-field-help">Passkey registration is managed per user under Settings → Security.</p>
+      </div>
+
+      <div class="ui-field">
+        <label class="ui-checkbox ui-toggle-card">
+          <input type="checkbox" name="signup_enabled" value="1" {{if .AuthSettings.SignupEnabled}}checked{{end}}>
+          <span class="ui-toggle-visual" aria-hidden="true"></span>
+          <span class="ui-toggle-copy">Allow people to create their own account</span>
+        </label>
+        <p class="ui-field-help">
+          Off by default. When off, a first sign-in through Google, Microsoft or
+          Apple creates no account.
+        </p>
+      </div>
+
+      <div class="ui-field">
+        <label for="signup_allowed_domains" class="ui-field-label">Allowed email domains</label>
+        <input
+            type="text"
+            id="signup_allowed_domains"
+            name="signup_allowed_domains"
+            value="{{.DomainsText}}"
+            placeholder="example.com, example.org"
+            class="ui-input">
+        <p class="ui-field-help">
+          Comma separated. Empty means any domain may register. Matched exactly,
+          so <code>example.com</code> does not admit <code>notexample.com</code>.
+        </p>
+      </div>
+
+      <div class="ui-field">
+        <label for="signup_default_role" class="ui-field-label">Role given to new accounts</label>
+        <select id="signup_default_role" name="signup_default_role" class="ui-select">
+          <option value="">Default (the All users group)</option>
+          {{range .Roles}}
+            <option value="{{.Name}}" {{if eq .Name $.AuthSettings.SignupDefaultRole}}selected{{end}}>{{.Name}}</option>
+          {{end}}
+        </select>
+        <p class="ui-field-help">A new account gets this role and nothing else. Never grant admin here unless you mean it.</p>
+      </div>
+
+      <div class="ui-field">
+        <label class="ui-checkbox ui-toggle-card">
+          <input type="checkbox" name="signup_require_email_verification" value="1" {{if .AuthSettings.SignupRequireEmailVerification}}checked{{end}}>
+          <span class="ui-toggle-visual" aria-hidden="true"></span>
+          <span class="ui-toggle-copy">Require email verification for self-serve accounts</span>
+        </label>
+        <p class="ui-field-help">
+          Provider sign-ins are exempt where the provider states the address is
+          already verified.
+        </p>
+      </div>
+
+      <div class="ui-form-actions">
+        <button type="submit" class="ui-btn ui-btn-primary">Save settings</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="ui-panel">
+    <div class="ui-section-header">
+      <div>
+        <h2 class="ui-section-title">Identity providers</h2>
+        <p class="ui-section-copy">
+          One row per provider. A provider is offered on the login page only
+          when it is enabled, and it cannot be enabled until it has both a client
+          id and a client secret.
+        </p>
+      </div>
+    </div>
+
+    {{if .Providers}}
+      <div class="ui-table-scroll">
+      <table class="ui-table">
+        <thead>
+          <tr>
+            <th>Provider</th>
+            <th>Issuer</th>
+            <th>Client id</th>
+            <th>Secret</th>
+            <th>State</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .Providers}}
+            <tr>
+              <td>
+                <strong>{{.DisplayName}}</strong><br>
+                <span class="ui-explorer-meta">{{.Slug}} · {{.Kind}}</span>
+              </td>
+              <td><code>{{.Issuer}}</code></td>
+              <td>{{if .ClientID}}<code>{{.ClientID}}</code>{{else}}<em>not set</em>{{end}}</td>
+              <td>{{if .HasSecret}}set · <code>{{.SecretFingerprint}}</code>{{else}}<em>not set</em>{{end}}</td>
+              <td>{{if .Enabled}}<span class="ui-badge">enabled</span>{{else}}<span class="ui-badge ui-badge-neutral">disabled</span>{{end}}</td>
+              <td>
+                <div class="ui-split-actions">
+                  {{if .Enabled}}
+                    <form method="POST" action="/admin/authentication/providers/{{.Slug}}/toggle">
+                      <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                      <input type="hidden" name="enabled" value="0">
+                      <button type="submit" class="ui-btn ui-btn-secondary">Disable</button>
+                    </form>
+                  {{else}}
+                    <form method="POST" action="/admin/authentication/providers/{{.Slug}}/toggle">
+                      <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                      <input type="hidden" name="enabled" value="1">
+                      <button type="submit" class="ui-btn ui-btn-primary" {{if not .CanEnable}}disabled title="Set a client id and secret first"{{end}}>Enable</button>
+                    </form>
+                  {{end}}
+                  <form method="POST" action="/admin/authentication/providers/{{.Slug}}/delete" data-confirm="Delete {{.DisplayName}}? Accounts stay, but nobody can sign in with it.">
+                    <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                    <button type="submit" class="ui-btn ui-btn-danger">Delete</button>
+                  </form>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td colspan="6">
+                <details>
+                  <summary>Edit {{.DisplayName}}</summary>
+                  <form method="POST" action="/admin/authentication/providers" class="ui-stack">
+                    <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                    <input type="hidden" name="slug" value="{{.Slug}}">
+                    <input type="hidden" name="kind" value="{{.Kind}}">
+                    <input type="hidden" name="sort_order" value="{{.SortOrder}}">
+                    <div class="ui-field">
+                      <label class="ui-field-label" for="display_name_{{.Slug}}">Display name</label>
+                      <input class="ui-input" id="display_name_{{.Slug}}" name="display_name" value="{{.DisplayName}}" required>
+                    </div>
+                    <div class="ui-field">
+                      <label class="ui-field-label" for="issuer_{{.Slug}}">Issuer</label>
+                      <input class="ui-input" id="issuer_{{.Slug}}" name="issuer" value="{{.Issuer}}" placeholder="https://accounts.google.com">
+                    </div>
+                    <div class="ui-field">
+                      <label class="ui-field-label" for="client_id_{{.Slug}}">Client id</label>
+                      <input class="ui-input" id="client_id_{{.Slug}}" name="client_id" value="{{.ClientID}}">
+                      <p class="ui-field-help">Saved as the system property <code>auth.provider.{{.Slug}}.client_id</code>, so it is visible and editable in <a href="/t/_property">System Properties</a> too.</p>
+                    </div>
+                    <div class="ui-field">
+                      <label class="ui-field-label" for="client_secret_{{.Slug}}">Client secret</label>
+                      <input class="ui-input" id="client_secret_{{.Slug}}" name="client_secret" type="password" autocomplete="new-password" placeholder="{{if .HasSecret}}leave empty to keep the current secret{{else}}paste the secret{{end}}">
+                      <p class="ui-field-help">Stored encrypted. It is never shown again once saved.</p>
+                    </div>
+                    <div class="ui-field">
+                      <label class="ui-field-label" for="scopes_{{.Slug}}">Scopes</label>
+                      <input class="ui-input" id="scopes_{{.Slug}}" name="scopes" value="{{.Scopes}}">
+                    </div>
+                    <div class="ui-form-actions">
+                      <button type="submit" class="ui-btn ui-btn-primary">Save provider</button>
+                    </div>
+                  </form>
+                </details>
+              </td>
+            </tr>
+          {{end}}
+        </tbody>
+      </table>
+      </div>
+    {{else}}
+      <p class="ui-section-copy">No providers configured yet.</p>
+    {{end}}
+  </div>
+
+  <div class="ui-panel">
+    <div class="ui-section-header">
+      <div>
+        <h2 class="ui-section-title">Add an OIDC provider</h2>
+        <p class="ui-section-copy">
+          Anything that speaks OpenID Connect: Okta, Auth0, Keycloak, Entra
+          single-tenant, Google Workspace domains. The issuer must be the exact
+          value the provider publishes in its discovery document.
+        </p>
+      </div>
+    </div>
+    <form method="POST" action="/admin/authentication/providers" class="ui-stack">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <input type="hidden" name="kind" value="oidc">
+      <div class="ui-field">
+        <label class="ui-field-label" for="new_slug">Slug</label>
+        <input class="ui-input" id="new_slug" name="slug" placeholder="okta" pattern="[a-z0-9][a-z0-9-]*" required>
+        <p class="ui-field-help">Used in the sign-in URL, so keep it short and lowercase.</p>
+      </div>
+      <div class="ui-field">
+        <label class="ui-field-label" for="new_display_name">Display name</label>
+        <input class="ui-input" id="new_display_name" name="display_name" placeholder="Okta" required>
+      </div>
+      <div class="ui-field">
+        <label class="ui-field-label" for="new_issuer">Issuer</label>
+        <input class="ui-input" id="new_issuer" name="issuer" placeholder="https://example.okta.com" required>
+      </div>
+      <div class="ui-field">
+        <label class="ui-field-label" for="new_client_id">Client id</label>
+        <input class="ui-input" id="new_client_id" name="client_id" required>
+        <p class="ui-field-help">Stored in System Properties as <code>auth.provider.&lt;slug&gt;.client_id</code>.</p>
+      </div>
+      <div class="ui-field">
+        <label class="ui-field-label" for="new_client_secret">Client secret</label>
+        <input class="ui-input" id="new_client_secret" name="client_secret" type="password" autocomplete="new-password" required>
+      </div>
+      <div class="ui-form-actions">
+        <button type="submit" class="ui-btn ui-btn-primary">Add provider</button>
+      </div>
+    </form>
+  </div>
+</section>
+{{end}}

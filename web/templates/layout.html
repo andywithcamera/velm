@@ -74,6 +74,9 @@
             {{if eq .View "access-control"}}
                 {{template "access-control-view" .}}
             {{end}}
+            {{if eq .View "authentication"}}
+                {{template "authentication-view" .}}
+            {{end}}
             {{if eq .View "audit-log"}}
                 {{template "audit-log-view" .}}
             {{end}}

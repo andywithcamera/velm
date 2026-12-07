@@ -46,6 +46,8 @@ var protectedTableNames = map[string]bool{
 	"_ai_provider":          true,
 	"_ai_connection":        true,
 	"_ai_model":             true,
+	"_auth_setting":         true,
+	"_auth_provider":        true,
 	"base_counters":         true,
 }
 
@@ -63,6 +65,8 @@ var adminOnlyTableNames = map[string]bool{
 	"_ai_provider":      true,
 	"_ai_connection":    true,
 	"_ai_model":         true,
+	"_auth_setting":     true,
+	"_auth_provider":    true,
 }
 
 var immutableTableNames = map[string]bool{
