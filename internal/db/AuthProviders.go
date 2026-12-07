@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Auth provider kinds. Kept as constants so the Go side and the CHECK
@@ -32,7 +34,26 @@ type AuthProvider struct {
 	SecretFingerprint string
 }
 
-const authProviderColumns = `slug, kind, display_name, issuer, client_id, scopes, enabled, sort_order, client_secret_enc`
+// authProviderColumns reads the catalog columns plus the client id, which lives
+// in _property (auth.provider.<slug>.client_id) rather than in _auth_provider.
+//
+// The property is fetched as a scalar subquery with LIMIT 1, not as a LEFT JOIN:
+// _property has no unique constraint on key — handleRootRoute.go meets the same
+// constraint — so a duplicated row would otherwise multiply the provider list.
+const authProviderColumns = `p.slug, p.kind, p.display_name, p.issuer, p.scopes,
+	p.enabled, p.sort_order, p.client_secret_enc,
+	COALESCE((
+		SELECT pr.value FROM _property pr
+		WHERE pr.key = 'auth.provider.' || p.slug || '.client_id'
+		LIMIT 1
+	), '')`
+
+// AuthProviderClientIDPropertyKey is the _property key holding a provider's
+// client id. Exported so the admin page can tell the operator where the value
+// is stored, and so tests can assert on it without duplicating the format.
+func AuthProviderClientIDPropertyKey(slug string) string {
+	return "auth.provider." + slug + ".client_id"
+}
 
 // ListAuthProviders returns every configured provider, enabled or not. This is
 // the admin view; the login page uses ListEnabledAuthProviders so a disabled
@@ -42,7 +63,7 @@ func ListAuthProviders(ctx context.Context) ([]AuthProvider, error) {
 	if Pool == nil {
 		return nil, fmt.Errorf("database pool is not initialized")
 	}
-	rows, err := Pool.Query(ctx, `SELECT `+authProviderColumns+` FROM _auth_provider ORDER BY sort_order, slug`)
+	rows, err := Pool.Query(ctx, `SELECT `+authProviderColumns+` FROM _auth_provider p ORDER BY p.sort_order, p.slug`)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +77,7 @@ func ListEnabledAuthProviders(ctx context.Context) ([]AuthProvider, error) {
 	if Pool == nil {
 		return nil, fmt.Errorf("database pool is not initialized")
 	}
-	rows, err := Pool.Query(ctx, `SELECT `+authProviderColumns+` FROM _auth_provider WHERE enabled ORDER BY sort_order, slug`)
+	rows, err := Pool.Query(ctx, `SELECT `+authProviderColumns+` FROM _auth_provider p WHERE p.enabled ORDER BY p.sort_order, p.slug`)
 	if err != nil {
 		return nil, err
 	}
@@ -73,8 +94,8 @@ func scanAuthProviders(rows interface {
 	for rows.Next() {
 		var p AuthProvider
 		var secretEnc string
-		if err := rows.Scan(&p.Slug, &p.Kind, &p.DisplayName, &p.Issuer, &p.ClientID,
-			&p.Scopes, &p.Enabled, &p.SortOrder, &secretEnc); err != nil {
+		if err := rows.Scan(&p.Slug, &p.Kind, &p.DisplayName, &p.Issuer,
+			&p.Scopes, &p.Enabled, &p.SortOrder, &secretEnc, &p.ClientID); err != nil {
 			return nil, err
 		}
 		p.HasSecret = secretEnc != ""
@@ -90,11 +111,11 @@ func GetAuthProvider(ctx context.Context, slug string) (*AuthProvider, error) {
 	if Pool == nil {
 		return nil, fmt.Errorf("database pool is not initialized")
 	}
-	row := Pool.QueryRow(ctx, `SELECT `+authProviderColumns+` FROM _auth_provider WHERE slug = $1`, slug)
+	row := Pool.QueryRow(ctx, `SELECT `+authProviderColumns+` FROM _auth_provider p WHERE p.slug = $1`, slug)
 	var p AuthProvider
 	var secretEnc string
-	if err := row.Scan(&p.Slug, &p.Kind, &p.DisplayName, &p.Issuer, &p.ClientID,
-		&p.Scopes, &p.Enabled, &p.SortOrder, &secretEnc); err != nil {
+	if err := row.Scan(&p.Slug, &p.Kind, &p.DisplayName, &p.Issuer,
+		&p.Scopes, &p.Enabled, &p.SortOrder, &secretEnc, &p.ClientID); err != nil {
 		return nil, err
 	}
 	p.HasSecret = secretEnc != ""
@@ -112,10 +133,11 @@ func CountEnabledAuthProviders(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// UpsertAuthProvider writes the non-secret fields of a provider. When
-// encryptedSecret is empty the stored secret is left untouched, so an admin
-// can edit an issuer without re-typing the secret — and without the browser
-// ever having held it.
+// UpsertAuthProvider writes a provider: the catalog columns to _auth_provider
+// and the client id to _property, in one transaction so the two cannot disagree
+// about what is configured. When encryptedSecret is empty the stored secret is
+// left untouched, so an admin can edit an issuer without re-typing the secret —
+// and without the browser ever having held it.
 func UpsertAuthProvider(ctx context.Context, p AuthProvider, encryptedSecret string) error {
 	if Pool == nil {
 		return fmt.Errorf("database pool is not initialized")
@@ -123,28 +145,67 @@ func UpsertAuthProvider(ctx context.Context, p AuthProvider, encryptedSecret str
 	if err := ValidateAuthProvider(p); err != nil {
 		return err
 	}
-	if encryptedSecret == "" {
-		_, err := Pool.Exec(ctx, `
-			UPDATE _auth_provider
-			SET kind = $2, display_name = $3, issuer = $4, client_id = $5,
-			    scopes = $6, sort_order = $7, _updated_at = NOW()
-			WHERE slug = $1
-		`, p.Slug, p.Kind, p.DisplayName, p.Issuer, p.ClientID, p.Scopes, p.SortOrder)
+
+	tx, err := Pool.Begin(ctx)
+	if err != nil {
 		return err
 	}
-	_, err := Pool.Exec(ctx, `
-		INSERT INTO _auth_provider (slug, kind, display_name, issuer, client_id, scopes, sort_order, client_secret_enc, _updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := setAuthProviderProperty(ctx, tx, AuthProviderClientIDPropertyKey(p.Slug), strings.TrimSpace(p.ClientID)); err != nil {
+		return err
+	}
+
+	// One statement covers both cases: an existing row keeps its stored
+	// secret because client_secret_enc is not in the SET list, and the seeded
+	// rows are all in the table already, so there is no silent no-op path.
+	if encryptedSecret == "" {
+		if _, err := tx.Exec(ctx, `
+		INSERT INTO _auth_provider (slug, kind, display_name, issuer, scopes, sort_order, _updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, NOW())
 		ON CONFLICT (slug) DO UPDATE SET
 			kind = EXCLUDED.kind,
 			display_name = EXCLUDED.display_name,
 			issuer = EXCLUDED.issuer,
-			client_id = EXCLUDED.client_id,
+			scopes = EXCLUDED.scopes,
+			sort_order = EXCLUDED.sort_order,
+			_updated_at = NOW()
+		`, p.Slug, p.Kind, p.DisplayName, p.Issuer, p.Scopes, p.SortOrder); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.Exec(ctx, `
+		INSERT INTO _auth_provider (slug, kind, display_name, issuer, scopes, sort_order, client_secret_enc, _updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+		ON CONFLICT (slug) DO UPDATE SET
+			kind = EXCLUDED.kind,
+			display_name = EXCLUDED.display_name,
+			issuer = EXCLUDED.issuer,
 			scopes = EXCLUDED.scopes,
 			sort_order = EXCLUDED.sort_order,
 			client_secret_enc = EXCLUDED.client_secret_enc,
 			_updated_at = NOW()
-	`, p.Slug, p.Kind, p.DisplayName, p.Issuer, p.ClientID, p.Scopes, p.SortOrder, encryptedSecret)
+		`, p.Slug, p.Kind, p.DisplayName, p.Issuer, p.Scopes, p.SortOrder, encryptedSecret); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit(ctx)
+}
+
+// setAuthProviderProperty writes one runtime property. _property has no unique
+// constraint on key, so this updates every row carrying the key — keeping
+// duplicates consistent rather than letting the read pick a stale one — and
+// inserts only when none exists.
+func setAuthProviderProperty(ctx context.Context, tx pgx.Tx, key, value string) error {
+	tag, err := tx.Exec(ctx, `UPDATE _property SET value = $2 WHERE key = $1`, key, value)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() > 0 {
+		return nil
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO _property (key, value) VALUES ($1, $2)`, key, value)
 	return err
 }
 
@@ -172,15 +233,26 @@ func SetAuthProviderEnabled(ctx context.Context, slug string, enabled bool) erro
 	return err
 }
 
-// DeleteAuthProvider removes a provider row. Provider identities already bound
-// to users live in _user_identity (issue #389) and are not deleted here: the
-// accounts remain, they just lose that way in.
+// DeleteAuthProvider removes a provider row and its client id property. Provider
+// identities already bound to users live in _user_identity (issue #389) and are
+// not deleted here: the accounts remain, they just lose that way in.
 func DeleteAuthProvider(ctx context.Context, slug string) error {
 	if Pool == nil {
 		return fmt.Errorf("database pool is not initialized")
 	}
-	_, err := Pool.Exec(ctx, `DELETE FROM _auth_provider WHERE slug = $1`, slug)
-	return err
+	tx, err := Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `DELETE FROM _auth_provider WHERE slug = $1`, slug); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM _property WHERE key = $1`, AuthProviderClientIDPropertyKey(slug)); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // GetAuthProviderSecret returns the stored ciphertext for a provider. The

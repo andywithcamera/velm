@@ -36,9 +36,14 @@ func connectAuthTestDB(t *testing.T) {
 func resetSeededAuthProviders(t *testing.T) {
 	t.Helper()
 	if _, err := Pool.Exec(context.Background(), `
-		UPDATE _auth_provider SET enabled = FALSE, client_id = '', client_secret_enc = ''
+		UPDATE _auth_provider SET enabled = FALSE, client_secret_enc = ''
 		WHERE slug IN ('google', 'microsoft', 'apple')`); err != nil {
 		t.Fatalf("reset seeded providers: %v", err)
+	}
+	// The client ids live in _property, not in the provider row.
+	if _, err := Pool.Exec(context.Background(),
+		`UPDATE _property SET value = '' WHERE key LIKE 'auth.provider.%'`); err != nil {
+		t.Fatalf("reset seeded provider client ids: %v", err)
 	}
 }
 
@@ -118,9 +123,13 @@ func TestAuthSettingsLockoutGuard(t *testing.T) {
 
 	// A fully configured, enabled provider makes it a legitimate change.
 	if _, err := Pool.Exec(ctx, `
-		UPDATE _auth_provider SET client_id = 'client-abc', client_secret_enc = 'ciphertext',
-		       enabled = TRUE WHERE slug = 'google'`); err != nil {
+		UPDATE _auth_provider SET client_secret_enc = 'ciphertext', enabled = TRUE WHERE slug = 'google'`); err != nil {
 		t.Fatalf("configure google: %v", err)
+	}
+	// The id is what makes it a configured provider, and it lives in _property.
+	if _, err := Pool.Exec(ctx, `UPDATE _property SET value = 'client-abc' WHERE key = $1`,
+		AuthProviderClientIDPropertyKey("google")); err != nil {
+		t.Fatalf("configure google client id: %v", err)
 	}
 	if err := SaveAuthSettings(ctx, lockedOut); err != nil {
 		t.Fatalf("password login refused while an enabled provider exists: %v", err)
@@ -245,5 +254,102 @@ func TestAuthProviderLifecycle(t *testing.T) {
 	}
 	if _, err := GetAuthProvider(ctx, "test-okta"); err == nil {
 		t.Fatal("deleted provider is still readable")
+	}
+	var orphan int
+	if err := Pool.QueryRow(ctx, `SELECT COUNT(*) FROM _property WHERE key = $1`,
+		AuthProviderClientIDPropertyKey("test-okta")).Scan(&orphan); err != nil {
+		t.Fatalf("count client id property after delete: %v", err)
+	}
+	if orphan != 0 {
+		t.Error("deleting a provider left its client id property behind")
+	}
+}
+
+// TestAuthProviderClientIDIsASystemProperty pins the storage decision made on
+// 2026-12-07: an operator supplies their own Apple or Google client id, so it
+// lives where operators already edit runtime properties, while the secret does
+// not. It also covers the two ways a plain key/value table can betray that:
+// a duplicated key, and a key that belongs to a provider that no longer exists.
+func TestAuthProviderClientIDIsASystemProperty(t *testing.T) {
+	connectAuthTestDB(t)
+	ctx := context.Background()
+
+	resetSeededAuthProviders(t)
+	t.Cleanup(func() {
+		_, _ = Pool.Exec(context.Background(), `DELETE FROM _auth_provider WHERE slug LIKE 'test-%'`)
+		resetSeededAuthProviders(t)
+	})
+
+	p := AuthProvider{
+		Slug:        "test-google",
+		Kind:        AuthProviderKindOIDC,
+		DisplayName: "Test Google",
+		Issuer:      "https://accounts.google.com",
+		ClientID:    "1234.apps.googleusercontent.com",
+		Scopes:      "openid email profile",
+		SortOrder:   50,
+	}
+	if err := UpsertAuthProvider(ctx, p, "stand-in-ciphertext"); err != nil {
+		t.Fatalf("UpsertAuthProvider: %v", err)
+	}
+
+	var stored string
+	if err := Pool.QueryRow(ctx, `SELECT value FROM _property WHERE key = $1`,
+		AuthProviderClientIDPropertyKey("test-google")).Scan(&stored); err != nil {
+		t.Fatalf("client id is not readable from _property: %v", err)
+	}
+	if stored != p.ClientID {
+		t.Errorf("_property client id = %q, want %q", stored, p.ClientID)
+	}
+
+	// The secret must not be in _property: plain text, no cipher.
+	var secretInProperty int
+	if err := Pool.QueryRow(ctx, `SELECT COUNT(*) FROM _property WHERE value = 'stand-in-ciphertext'`).Scan(&secretInProperty); err != nil {
+		t.Fatalf("scan _property for the secret: %v", err)
+	}
+	if secretInProperty != 0 {
+		t.Error("the client secret is stored in plain text in _property")
+	}
+
+	// A hand-added duplicate (the table has no unique key, and an operator can
+	// insert one in the generic UI) must not duplicate the provider row.
+	if _, err := Pool.Exec(ctx, `INSERT INTO _property (key, value) VALUES ($1, $2)`,
+		AuthProviderClientIDPropertyKey("test-google"), "dup.apps.googleusercontent.com"); err != nil {
+		t.Fatalf("insert duplicate property: %v", err)
+	}
+	list, err := ListAuthProviders(ctx)
+	if err != nil {
+		t.Fatalf("ListAuthProviders with a duplicated key: %v", err)
+	}
+	seen := 0
+	for _, item := range list {
+		if item.Slug == "test-google" {
+			seen++
+		}
+	}
+	if seen != 1 {
+		t.Fatalf("duplicated _property key produced %d provider rows, want 1", seen)
+	}
+
+	// Writing again updates every existing row, so the duplicate cannot shadow
+	// the value the admin just saved.
+	p.ClientID = "5678.apps.googleusercontent.com"
+	if err := UpsertAuthProvider(ctx, p, ""); err != nil {
+		t.Fatalf("UpsertAuthProvider (rewrite with a duplicate present): %v", err)
+	}
+	var distinct int
+	if err := Pool.QueryRow(ctx, `SELECT COUNT(DISTINCT value) FROM _property WHERE key = $1`,
+		AuthProviderClientIDPropertyKey("test-google")).Scan(&distinct); err != nil {
+		t.Fatalf("count distinct client id values: %v", err)
+	}
+	if distinct != 1 {
+		t.Errorf("duplicate client id rows disagree after a save (%d distinct values)", distinct)
+	}
+	again, err := GetAuthProvider(ctx, "test-google")
+	if err != nil {
+		t.Fatalf("GetAuthProvider after rewrite: %v", err)
+	}
+	if again.ClientID != p.ClientID {
+		t.Errorf("client id = %q after save, want %q", again.ClientID, p.ClientID)
 	}
 }

@@ -190,6 +190,7 @@
                     <div class="ui-field">
                       <label class="ui-field-label" for="client_id_{{.Slug}}">Client id</label>
                       <input class="ui-input" id="client_id_{{.Slug}}" name="client_id" value="{{.ClientID}}">
+                      <p class="ui-field-help">Saved as the system property <code>auth.provider.{{.Slug}}.client_id</code>, so it is visible and editable in <a href="/t/_property">System Properties</a> too.</p>
                     </div>
                     <div class="ui-field">
                       <label class="ui-field-label" for="client_secret_{{.Slug}}">Client secret</label>
@@ -246,6 +247,7 @@
       <div class="ui-field">
         <label class="ui-field-label" for="new_client_id">Client id</label>
         <input class="ui-input" id="new_client_id" name="client_id" required>
+        <p class="ui-field-help">Stored in System Properties as <code>auth.provider.&lt;slug&gt;.client_id</code>.</p>
       </div>
       <div class="ui-field">
         <label class="ui-field-label" for="new_client_secret">Client secret</label>

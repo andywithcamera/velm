@@ -11,12 +11,24 @@
 -- AuthSettings.go, which apply a documented default when a key is absent: a
 -- missing row must never mean "allow", and must never be a crash.
 --
--- _auth_provider holds one row per external identity provider. The client
--- secret is encrypted with security.SecretCipher (the same cipher as
--- _ai_connection.api_key_enc); only a fingerprint is ever shown back. Rows are
--- seeded disabled: configuring a provider and enabling it are two separate
--- acts, and an instance that is upgraded into this schema must not suddenly
--- offer sign-in through a provider nobody has set up.
+-- _auth_provider holds one row per external identity provider: the catalog
+-- data (kind, issuer, scopes, order, enabled). The client secret is encrypted
+-- with security.SecretCipher (the same cipher as _ai_connection.api_key_enc);
+-- only a fingerprint is ever shown back. Rows are seeded disabled:
+-- configuring a provider and enabling it are two separate acts, and an
+-- instance upgraded into this schema must not suddenly offer sign-in through a
+-- provider nobody has set up.
+--
+-- CLIENT IDS ARE NOT HERE. They live in _property under
+-- auth.provider.<slug>.client_id, because the client id is a public identifier
+-- the operator supplies, not a secret: it belongs with the other runtime
+-- properties an operator can see and edit in System Properties (/t/_property),
+-- and it needs no cipher. The client secret stays in this table: _property is
+-- plain text, shows raw values in the generic table UI, and has no unique
+-- constraint on key, so a secret parked there would be readable by anyone
+-- holding admin on the table rather than by the code that has to use it.
+-- Reads go through db.GetAuthProvider, which joins the two; nothing reads the
+-- property directly, so the namespacing stays in one place.
 
 CREATE TABLE IF NOT EXISTS _auth_setting (
 	_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -43,7 +55,6 @@ CREATE TABLE IF NOT EXISTS _auth_provider (
 	kind TEXT NOT NULL,
 	display_name TEXT NOT NULL,
 	issuer TEXT NOT NULL DEFAULT '',
-	client_id TEXT NOT NULL DEFAULT '',
 	client_secret_enc TEXT NOT NULL DEFAULT '',
 	scopes TEXT NOT NULL DEFAULT 'openid email profile',
 	enabled BOOLEAN NOT NULL DEFAULT FALSE,
@@ -65,3 +76,28 @@ INSERT INTO _auth_provider (slug, kind, display_name, issuer, scopes, enabled, s
 	('microsoft', 'oidc', 'Microsoft', 'https://login.microsoftonline.com/common/v2.0', 'openid email profile', FALSE, 20),
 	('apple', 'apple', 'Apple', 'https://appleid.apple.com', 'openid email name', FALSE, 30)
 ON CONFLICT (slug) DO NOTHING;
+
+-- One empty row per provider so the operator can find the keys where they
+-- expect them, in System Properties, instead of learning the key format from
+-- source. Empty means not configured; enabling still refuses without one.
+-- One empty row per provider so the operator can find the keys where they
+-- expect them, in System Properties, instead of learning the key format from
+-- source. Empty means not configured; enabling still refuses without one.
+--
+-- _property is created from the system app's metadata (see 011, 022 and 044 for
+-- the same guard), not by a migration, so it may not exist yet when this runs.
+DO $$
+BEGIN
+	IF to_regclass('_property') IS NULL THEN
+		RAISE NOTICE 'Skipping auth provider client id seed: _property does not exist';
+		RETURN;
+	END IF;
+
+	INSERT INTO _property (key, value)
+	SELECT k, '' FROM (VALUES
+		('auth.provider.google.client_id'),
+		('auth.provider.microsoft.client_id'),
+		('auth.provider.apple.client_id')
+	) AS seeded(k)
+	WHERE NOT EXISTS (SELECT 1 FROM _property p WHERE p.key = seeded.k);
+END $$;
