@@ -43,8 +43,25 @@ type Provider struct {
 type Config struct {
 	ClientID     string
 	ClientSecret string
-	RedirectURL  string
-	Scopes       []string
+	// ClientSecretFunc, when set, supplies the client secret for one exchange
+	// instead of ClientSecret. Apple needs this: its secret is a JWT signed
+	// with a private key and valid for minutes, so it must be minted at the
+	// moment of use rather than stored and reused.
+	ClientSecretFunc func() (string, error)
+	RedirectURL      string
+	Scopes           []string
+	// ResponseMode, when set, is sent on the authorisation request. Apple
+	// requires "form_post": it returns the code as a cross-site POST rather
+	// than in the query string, so the callback must read the body.
+	ResponseMode string
+}
+
+// secret resolves the client secret for one exchange.
+func (cfg Config) secret() (string, error) {
+	if cfg.ClientSecretFunc != nil {
+		return cfg.ClientSecretFunc()
+	}
+	return cfg.ClientSecret, nil
 }
 
 // Claims is what Velm reads out of a verified id_token. Anything not listed is
@@ -237,6 +254,9 @@ func (c *Client) AuthCodeURL(p *Provider, cfg Config, state, nonce, verifier, lo
 	q.Set("nonce", nonce)
 	q.Set("code_challenge", CodeChallenge(verifier))
 	q.Set("code_challenge_method", "S256")
+	if cfg.ResponseMode != "" {
+		q.Set("response_mode", cfg.ResponseMode)
+	}
 	if strings.TrimSpace(loginHint) != "" {
 		q.Set("login_hint", strings.TrimSpace(loginHint))
 	}

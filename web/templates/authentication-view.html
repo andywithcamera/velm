@@ -193,10 +193,26 @@
                       <p class="ui-field-help">Saved as the system property <code>auth.provider.{{.Slug}}.client_id</code>, so it is visible and editable in <a href="/t/_property">System Properties</a> too.</p>
                     </div>
                     <div class="ui-field">
-                      <label class="ui-field-label" for="client_secret_{{.Slug}}">Client secret</label>
-                      <input class="ui-input" id="client_secret_{{.Slug}}" name="client_secret" type="password" autocomplete="new-password" placeholder="{{if .HasSecret}}leave empty to keep the current secret{{else}}paste the secret{{end}}">
-                      <p class="ui-field-help">Stored encrypted. It is never shown again once saved.</p>
+                      <label class="ui-field-label" for="client_secret_{{.Slug}}">{{if eq .Kind "apple"}}Private key (.p8){{else}}Client secret{{end}}</label>
+                      <input class="ui-input" id="client_secret_{{.Slug}}" name="client_secret" type="password" autocomplete="new-password" placeholder="{{if .HasSecret}}leave empty to keep the current {{if eq .Kind "apple"}}key{{else}}secret{{end}}{{else}}{{if eq .Kind "apple"}}paste the .p8 file contents{{else}}paste the secret{{end}}{{end}}">
+                      {{if eq .Kind "apple"}}
+                        <p class="ui-field-help">The whole <code>.p8</code> file, including the <code>-----BEGIN PRIVATE KEY-----</code> and <code>-----END PRIVATE KEY-----</code> lines. Stored encrypted and never shown again. Apple has no client secret to paste — Velm signs a short-lived one with this key at each sign-in.</p>
+                      {{else}}
+                        <p class="ui-field-help">Stored encrypted. It is never shown again once saved.</p>
+                      {{end}}
                     </div>
+                    {{if eq .Kind "apple"}}
+                      <div class="ui-field">
+                        <label class="ui-field-label" for="team_id_{{.Slug}}">Team id</label>
+                        <input class="ui-input" id="team_id_{{.Slug}}" name="team_id" value="{{.AppleTeamID}}" placeholder="ABCDE12345">
+                        <p class="ui-field-help">Ten characters, from your Apple Developer account. Saved as the system property <code>auth.provider.{{.Slug}}.team_id</code>. Not a secret.</p>
+                      </div>
+                      <div class="ui-field">
+                        <label class="ui-field-label" for="key_id_{{.Slug}}">Key id</label>
+                        <input class="ui-input" id="key_id_{{.Slug}}" name="key_id" value="{{.AppleKeyID}}" placeholder="ABCDE12345">
+                        <p class="ui-field-help">The key id shown beside the .p8 in the Apple Developer console. Saved as <code>auth.provider.{{.Slug}}.key_id</code>. Not a secret.</p>
+                      </div>
+                    {{end}}
                     <div class="ui-field">
                       <label class="ui-field-label" for="scopes_{{.Slug}}">Scopes</label>
                       <input class="ui-input" id="scopes_{{.Slug}}" name="scopes" value="{{.Scopes}}">
