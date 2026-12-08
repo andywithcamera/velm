@@ -77,6 +77,9 @@
             {{if eq .View "authentication"}}
                 {{template "authentication-view" .}}
             {{end}}
+            {{if eq .View "security-settings"}}
+                {{template "security-settings-view" .}}
+            {{end}}
             {{if eq .View "audit-log"}}
                 {{template "audit-log-view" .}}
             {{end}}

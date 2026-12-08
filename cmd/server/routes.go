@@ -250,5 +250,13 @@ func registerRoutes() {
 	http.Handle("/auth/login/", security.RequestLog(security.Audit(http.HandlerFunc(loginPostHandler))))
 	http.Handle("/logout", withAuth(authz.PermissionView, http.HandlerFunc(handleLogout)))
 	http.Handle("/login", security.RequestLog(http.HandlerFunc(handleLoginPage)))
+	// Federated sign-in. Both routes are public: the whole point is that the
+	// visitor has no session yet. They are not audited by security.Audit
+	// because there is no user to attribute a data change to; the flow writes
+	// its own _security_log rows once an identity is resolved.
+	http.Handle("/settings/security", withAuth(authz.PermissionView, http.HandlerFunc(handleSecuritySettingsPage)))
+	http.Handle("/settings/security/unlink", withAuth(authz.PermissionView, http.HandlerFunc(handleSecurityUnlink)))
+	http.Handle("/auth/oidc/{slug}/start", security.RequestLog(http.HandlerFunc(handleOIDCStart)))
+	http.Handle("/auth/oidc/{slug}/callback", security.RequestLog(http.HandlerFunc(handleOIDCCallback)))
 	http.Handle("/login/", security.RequestLog(http.HandlerFunc(handleLoginPage)))
 }

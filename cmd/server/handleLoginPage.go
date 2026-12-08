@@ -8,12 +8,11 @@ import (
 	"velm/internal/db"
 )
 
-// oidcLoginRoutesAvailable flips to true in the PR that registers
-// /auth/oidc/{slug}/start and /callback (issue #389). Until then the login page
-// must not render provider buttons: an enabled provider with no route behind
-// it is a button that 404s, which reads as a broken instance rather than an
-// unfinished feature.
-const oidcLoginRoutesAvailable = false
+// oidcLoginRoutesAvailable guards the provider buttons on the login page. It is
+// true now that /auth/oidc/{slug}/start and /callback are registered (#389); the
+// constant stays so the page and the routes cannot drift: flipping it to false
+// removes the buttons without touching the template.
+const oidcLoginRoutesAvailable = true
 
 func handleLoginPage(w http.ResponseWriter, r *http.Request) {
 	data := newViewData(w, r, "/login", "Login", "Auth")
@@ -29,6 +28,13 @@ func handleLoginPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data["PasswordLoginEnabled"] = settings.PasswordLoginEnabled
+	// Provider failures come back as ?error= codes rather than error bodies, so
+	// a refresh does not repost anything and the message survives a redirect.
+	// Each code maps to text that says what the visitor can do about it; a
+	// generic "something went wrong" here is a dead end in a security flow.
+	if msg := loginErrorMessage(r.URL.Query().Get("error")); msg != "" {
+		data["Error"] = msg
+	}
 	data["PasskeyLoginEnabled"] = settings.PasskeyLoginEnabled
 
 	if oidcLoginRoutesAvailable {
@@ -77,4 +83,23 @@ func sanitizeLoginNext(raw string) string {
 		return "/"
 	}
 	return safe
+}
+
+// loginErrorMessage turns a machine-readable login error code into text a
+// visitor can act on. Unknown codes produce nothing rather than echoing input
+// back into the page.
+func loginErrorMessage(code string) string {
+	switch code {
+	case "provider":
+		return "That sign-in was not completed. Try again, or use another method."
+	case "account_exists":
+		return "An account already exists for that email address. Sign in with your password, then link this provider under Settings \u2192 Security."
+	case "signup_disabled":
+		return "This instance is not accepting new accounts. Ask an administrator for an invitation."
+	case "domain_not_allowed":
+		return "Sign-up is limited to approved email domains. Ask an administrator for an invitation."
+	case "no_email":
+		return "That provider did not share an email address, which Velm needs to create an account."
+	}
+	return ""
 }
