@@ -71,6 +71,15 @@ func loadOIDCProvider(r *http.Request, slug string) *db.AuthProvider {
 		log.Printf("oidc: provider %q is enabled but has no client id or secret; refusing to start", slug)
 		return nil
 	}
+	// Apple has no secret string to paste: the secret column holds the .p8
+	// private key and the two identifiers are required alongside it. A
+	// missing one produces a valid-looking flow that dies at the exchange, so
+	// refuse before the redirect instead.
+	if provider.Kind == db.AuthProviderKindApple &&
+		(strings.TrimSpace(provider.AppleTeamID) == "" || strings.TrimSpace(provider.AppleKeyID) == "") {
+		log.Printf("oidc: apple provider %q has no team id or key id; refusing to start", slug)
+		return nil
+	}
 	return provider
 }
 
@@ -79,6 +88,63 @@ func providerScopes(p *db.AuthProvider) []string {
 		return []string{"openid", "email", "profile"}
 	}
 	return strings.Fields(p.Scopes)
+}
+
+// oidcConfigFor builds the one-shot client configuration for a provider.
+//
+// The two provider kinds differ in exactly one place: where the client secret
+// comes from. An OIDC provider has a stored string, decrypted on use. Apple has
+// none — its secret is a short-lived JWT signed with the .p8 in the same column,
+// so it is minted inside ClientSecretFunc at the moment of the exchange and
+// never held longer than that call.
+func oidcConfigFor(r *http.Request, provider *db.AuthProvider) (oidc.Config, error) {
+	cfg := oidc.Config{
+		ClientID:    provider.ClientID,
+		RedirectURL: oidcRedirectURL(r, provider.Slug),
+		Scopes:      providerScopes(provider),
+	}
+	if provider.Kind != db.AuthProviderKindApple {
+		cipher, err := security.SharedSecretCipher()
+		if err != nil {
+			return cfg, err
+		}
+		enc, err := db.GetAuthProviderSecret(r.Context(), provider.Slug)
+		if err != nil {
+			return cfg, err
+		}
+		secret, err := cipher.Decrypt(enc)
+		if err != nil {
+			return cfg, err
+		}
+		cfg.ClientSecret = secret
+		return cfg, nil
+	}
+
+	// Apple returns the code as a cross-site POST, so the callback must read
+	// the body — and the state check in the callback is what makes that safe.
+	cfg.ResponseMode = "form_post"
+	ctx := r.Context()
+	slug, teamID, keyID, clientID := provider.Slug, provider.AppleTeamID, provider.AppleKeyID, provider.ClientID
+	cfg.ClientSecretFunc = func() (string, error) {
+		cipher, err := security.SharedSecretCipher()
+		if err != nil {
+			return "", err
+		}
+		enc, err := db.GetAuthProviderSecret(ctx, slug)
+		if err != nil {
+			return "", err
+		}
+		pem, err := cipher.Decrypt(enc)
+		if err != nil {
+			return "", err
+		}
+		key, err := oidc.ParseApplePrivateKey([]byte(pem))
+		if err != nil {
+			return "", err
+		}
+		return oidc.AppleClientSecret(teamID, keyID, clientID, key, time.Now())
+	}
+	return cfg, nil
 }
 
 // handleOIDCStart begins an authorisation-code flow.
@@ -125,10 +191,11 @@ func handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfg := oidc.Config{
-		ClientID:    provider.ClientID,
-		RedirectURL: oidcRedirectURL(r, slug),
-		Scopes:      providerScopes(provider),
+	cfg, err := oidcConfigFor(r, provider)
+	if err != nil {
+		log.Printf("oidc: building config for %q failed: %v", slug, err)
+		http.Error(w, "This sign-in provider is misconfigured.", http.StatusInternalServerError)
+		return
 	}
 	url, err := oidcClient.AuthCodeURL(meta, cfg, state, nonce, verifier, "")
 	if err != nil {
@@ -169,19 +236,19 @@ func handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		fail("no live flow for this provider in the session (expired, replayed, or started elsewhere)", http.StatusBadRequest)
 		return
 	}
-	if got := r.URL.Query().Get("state"); subtle.ConstantTimeCompare([]byte(got), []byte(storedState)) != 1 {
+	if got := oidcCallbackParam(r, "state"); subtle.ConstantTimeCompare([]byte(got), []byte(storedState)) != 1 {
 		fail("state mismatch", http.StatusBadRequest)
 		return
 	}
 	// The provider reports user-facing problems (consent denied, account
 	// disabled) by returning error= instead of a code.
-	if provErr := r.URL.Query().Get("error"); provErr != "" {
+	if provErr := oidcCallbackParam(r, "error"); provErr != "" {
 		_ = session.Save(r, w)
-		log.Printf("oidc: provider %q returned error %q: %s", slug, provErr, r.URL.Query().Get("error_description"))
+		log.Printf("oidc: provider %q returned error %q: %s", slug, provErr, oidcCallbackParam(r, "error_description"))
 		http.Redirect(w, r, "/login?error=provider", http.StatusFound)
 		return
 	}
-	code := r.URL.Query().Get("code")
+	code := oidcCallbackParam(r, "code")
 	if code == "" {
 		fail("no authorisation code", http.StatusBadRequest)
 		return
@@ -194,19 +261,9 @@ func handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cipher, err := security.SharedSecretCipher()
+	cfg, err := oidcConfigFor(r, provider)
 	if err != nil {
-		fail("secret cipher unavailable: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	secretEnc, err := db.GetAuthProviderSecret(r.Context(), slug)
-	if err != nil {
-		fail("could not read the client secret", http.StatusInternalServerError)
-		return
-	}
-	clientSecret, err := cipher.Decrypt(secretEnc)
-	if err != nil {
-		fail("could not decrypt the client secret", http.StatusInternalServerError)
+		fail("building provider config: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 
@@ -214,12 +271,6 @@ func handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail("discovery failed: "+err.Error(), http.StatusBadGateway)
 		return
-	}
-	cfg := oidc.Config{
-		ClientID:     provider.ClientID,
-		ClientSecret: clientSecret,
-		RedirectURL:  oidcRedirectURL(r, slug),
-		Scopes:       providerScopes(provider),
 	}
 
 	idToken, err := oidcClient.Exchange(r.Context(), meta, cfg, code, verifier)
@@ -238,6 +289,21 @@ func handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resolveOIDCLogin(w, r, provider, claims, next)
+}
+
+// oidcCallbackParam reads a callback parameter from the query string or the
+// request body.
+//
+// Most providers return the code in the query. Apple's response_mode=form_post
+// makes it a cross-site POST with form-encoded fields instead, and reading only
+// r.URL.Query() would see an empty code and report a confusing "no
+// authorisation code". r.FormValue covers both; the state check below is what
+// makes trusting a POSTed parameter safe.
+func oidcCallbackParam(r *http.Request, name string) string {
+	if v := r.FormValue(name); v != "" {
+		return v
+	}
+	return r.URL.Query().Get(name)
 }
 
 // resolveOIDCLogon turns verified claims into a session, applying the linking

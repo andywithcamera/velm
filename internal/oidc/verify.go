@@ -50,8 +50,14 @@ func (c *Client) Exchange(ctx context.Context, p *Provider, cfg Config, code, ve
 	form.Set("code", code)
 	form.Set("redirect_uri", cfg.RedirectURL)
 	form.Set("client_id", cfg.ClientID)
-	if cfg.ClientSecret != "" {
-		form.Set("client_secret", cfg.ClientSecret)
+	// Resolved per exchange, not read from the struct: Apple's secret is a
+	// short-lived signed JWT and must not outlive this call.
+	secret, err := cfg.secret()
+	if err != nil {
+		return "", fmt.Errorf("oidc: client secret: %w", err)
+	}
+	if secret != "" {
+		form.Set("client_secret", secret)
 	}
 	if verifier != "" {
 		form.Set("code_verifier", verifier)
