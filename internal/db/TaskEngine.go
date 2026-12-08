@@ -990,7 +990,7 @@ func promoteBlockInstance(ctx context.Context, tx scriptQuerier, parentTaskID st
 		return fmt.Errorf("load task description: %w", err)
 	}
 	description := instanceDescription(def, inputs)
-	refreshDescription := description != "" && descriptionIsEngineAuthored(currentDescription, def)
+	refreshDescription := description != "" && descriptionIsEngineAuthored(currentDescription, def, inputs)
 	if _, err := tx.Exec(ctx, `
 		UPDATE base_task
 		SET description = CASE WHEN $2 THEN $3 ELSE description END
@@ -1109,7 +1109,7 @@ func promoteInstance(ctx context.Context, tx scriptQuerier, parentTaskID string,
 		return fmt.Errorf("load task description: %w", err)
 	}
 	description := instanceDescription(def, inputs)
-	refreshDescription := description != "" && descriptionIsEngineAuthored(currentDescription, def)
+	refreshDescription := description != "" && descriptionIsEngineAuthored(currentDescription, def, inputs)
 	_, err = tx.Exec(ctx, `
 		UPDATE base_task
 		SET description = CASE WHEN $2 THEN $3 ELSE description END

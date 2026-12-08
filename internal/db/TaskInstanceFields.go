@@ -34,17 +34,26 @@ var taskPriorityChoices = map[string]bool{
 // definition's description follows because it states the standing purpose.
 // Neither replaces the other, and with neither we return "" rather than
 // invent text.
+//
+// The ask has two names because two producers write it. The catalogue's order
+// form declares an input called description; a spawn from a GitHub issue
+// passes body (#226). Reading only body meant every catalogue order carried
+// the definition's blurb and dropped what the requester actually typed — the
+// text was stored as input.description and shown nowhere (#398).
 func instanceDescription(def *TaskDefinition, inputs map[string]any) string {
 	if def == nil {
 		return ""
 	}
-	body := strings.TrimSpace(inputStringValue(inputs, "body"))
+	ask := strings.TrimSpace(inputStringValue(inputs, "description"))
+	if ask == "" {
+		ask = strings.TrimSpace(inputStringValue(inputs, "body"))
+	}
 	purpose := strings.TrimSpace(def.Description)
 	switch {
-	case body != "" && purpose != "":
-		return body + "\n\n" + purpose
-	case body != "":
-		return body
+	case ask != "" && purpose != "":
+		return ask + "\n\n" + purpose
+	case ask != "":
+		return ask
 	default:
 		return purpose
 	}
@@ -53,12 +62,24 @@ func instanceDescription(def *TaskDefinition, inputs map[string]any) string {
 // descriptionIsEngineAuthored reports whether the current description may
 // be overwritten when a task's inputs are re-bound at promotion. A
 // description a human has rewritten is left alone.
-func descriptionIsEngineAuthored(current string, def *TaskDefinition) bool {
+//
+// The engine composes description as ask + purpose, so both the bare purpose
+// and the composition the current inputs would produce count as its own text.
+// Comparing against the purpose alone would freeze every description written
+// since #398: the composed value never equals it, so the refresh would stop
+// happening and a re-bound task would keep the first branch's ask.
+func descriptionIsEngineAuthored(current string, def *TaskDefinition, inputs map[string]any) bool {
 	trimmed := strings.TrimSpace(current)
 	if trimmed == "" {
 		return true
 	}
-	return def != nil && trimmed == strings.TrimSpace(def.Description)
+	if def == nil {
+		return false
+	}
+	if trimmed == strings.TrimSpace(def.Description) {
+		return true
+	}
+	return trimmed == strings.TrimSpace(instanceDescription(def, inputs))
 }
 
 // instancePriority resolves the priority column from request inputs.
