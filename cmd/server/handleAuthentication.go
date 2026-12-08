@@ -116,6 +116,10 @@ func handleAuthProviderSave(w http.ResponseWriter, r *http.Request) {
 		Issuer:      strings.TrimSpace(r.FormValue("issuer")),
 		ClientID:    strings.TrimSpace(r.FormValue("client_id")),
 		Scopes:      strings.TrimSpace(r.FormValue("scopes")),
+		// Apple only. Public identifiers, stored as properties; the .p8 in the
+		// secret field is the actual secret.
+		AppleTeamID: strings.TrimSpace(r.FormValue("team_id")),
+		AppleKeyID:  strings.TrimSpace(r.FormValue("key_id")),
 	}
 	if provider.Scopes == "" {
 		provider.Scopes = "openid email profile"
@@ -229,9 +233,16 @@ type authenticationProviderView struct {
 func buildAuthenticationProviderViews(providers []db.AuthProvider) []authenticationProviderView {
 	out := make([]authenticationProviderView, 0, len(providers))
 	for _, p := range providers {
+		canEnable := strings.TrimSpace(p.ClientID) != "" && p.HasSecret
+		if p.Kind == db.AuthProviderKindApple {
+			// Apple has no client secret to paste; the .p8 in the secret column
+			// plus both identifiers is what makes it complete.
+			canEnable = strings.TrimSpace(p.ClientID) != "" && p.HasSecret &&
+				strings.TrimSpace(p.AppleTeamID) != "" && strings.TrimSpace(p.AppleKeyID) != ""
+		}
 		out = append(out, authenticationProviderView{
 			AuthProvider: p,
-			CanEnable:    strings.TrimSpace(p.ClientID) != "" && p.HasSecret,
+			CanEnable:    canEnable,
 		})
 	}
 	return out

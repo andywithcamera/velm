@@ -32,6 +32,12 @@ type AuthProvider struct {
 	SortOrder         int
 	HasSecret         bool
 	SecretFingerprint string
+	// Apple identifiers. Both are public — they travel in the signed client
+	// secret's header and claims, not as a bearer — so they live in
+	// _property beside the client id, not in the encrypted column. The .p8
+	// private key is the secret and goes in client_secret_enc.
+	AppleTeamID string
+	AppleKeyID  string
 }
 
 // authProviderColumns reads the catalog columns plus the client id, which lives
@@ -46,6 +52,16 @@ const authProviderColumns = `p.slug, p.kind, p.display_name, p.issuer, p.scopes,
 		SELECT pr.value FROM _property pr
 		WHERE pr.key = 'auth.provider.' || p.slug || '.client_id'
 		LIMIT 1
+	), ''),
+	COALESCE((
+		SELECT pr.value FROM _property pr
+		WHERE pr.key = 'auth.provider.' || p.slug || '.team_id'
+		LIMIT 1
+	), ''),
+	COALESCE((
+		SELECT pr.value FROM _property pr
+		WHERE pr.key = 'auth.provider.' || p.slug || '.key_id'
+		LIMIT 1
 	), '')`
 
 // AuthProviderClientIDPropertyKey is the _property key holding a provider's
@@ -53,6 +69,17 @@ const authProviderColumns = `p.slug, p.kind, p.display_name, p.issuer, p.scopes,
 // is stored, and so tests can assert on it without duplicating the format.
 func AuthProviderClientIDPropertyKey(slug string) string {
 	return "auth.provider." + slug + ".client_id"
+}
+
+// AuthProviderTeamIDPropertyKey and AuthProviderKeyIDPropertyKey hold Apple's
+// two public identifiers, for the same reason and in the same place as the
+// client id. They are empty for OIDC providers.
+func AuthProviderTeamIDPropertyKey(slug string) string {
+	return "auth.provider." + slug + ".team_id"
+}
+
+func AuthProviderKeyIDPropertyKey(slug string) string {
+	return "auth.provider." + slug + ".key_id"
 }
 
 // ListAuthProviders returns every configured provider, enabled or not. This is
@@ -95,7 +122,8 @@ func scanAuthProviders(rows interface {
 		var p AuthProvider
 		var secretEnc string
 		if err := rows.Scan(&p.Slug, &p.Kind, &p.DisplayName, &p.Issuer,
-			&p.Scopes, &p.Enabled, &p.SortOrder, &secretEnc, &p.ClientID); err != nil {
+			&p.Scopes, &p.Enabled, &p.SortOrder, &secretEnc, &p.ClientID,
+			&p.AppleTeamID, &p.AppleKeyID); err != nil {
 			return nil, err
 		}
 		p.HasSecret = secretEnc != ""
@@ -115,7 +143,8 @@ func GetAuthProvider(ctx context.Context, slug string) (*AuthProvider, error) {
 	var p AuthProvider
 	var secretEnc string
 	if err := row.Scan(&p.Slug, &p.Kind, &p.DisplayName, &p.Issuer,
-		&p.Scopes, &p.Enabled, &p.SortOrder, &secretEnc, &p.ClientID); err != nil {
+		&p.Scopes, &p.Enabled, &p.SortOrder, &secretEnc, &p.ClientID,
+		&p.AppleTeamID, &p.AppleKeyID); err != nil {
 		return nil, err
 	}
 	p.HasSecret = secretEnc != ""
@@ -154,6 +183,18 @@ func UpsertAuthProvider(ctx context.Context, p AuthProvider, encryptedSecret str
 
 	if err := setAuthProviderProperty(ctx, tx, AuthProviderClientIDPropertyKey(p.Slug), strings.TrimSpace(p.ClientID)); err != nil {
 		return err
+	}
+	// Only written when the caller supplied them, so editing an OIDC provider
+	// cannot silently blank an Apple provider's identifiers (and vice versa).
+	if strings.TrimSpace(p.AppleTeamID) != "" {
+		if err := setAuthProviderProperty(ctx, tx, AuthProviderTeamIDPropertyKey(p.Slug), strings.TrimSpace(p.AppleTeamID)); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(p.AppleKeyID) != "" {
+		if err := setAuthProviderProperty(ctx, tx, AuthProviderKeyIDPropertyKey(p.Slug), strings.TrimSpace(p.AppleKeyID)); err != nil {
+			return err
+		}
 	}
 
 	// One statement covers both cases: an existing row keeps its stored
@@ -226,7 +267,13 @@ func SetAuthProviderEnabled(ctx context.Context, slug string, enabled bool) erro
 			return fmt.Errorf("%s cannot be enabled without a client id", p.DisplayName)
 		}
 		if !p.HasSecret {
+			if p.Kind == AuthProviderKindApple {
+				return fmt.Errorf("%s cannot be enabled without a private key", p.DisplayName)
+			}
 			return fmt.Errorf("%s cannot be enabled without a client secret", p.DisplayName)
+		}
+		if p.Kind == AuthProviderKindApple && (p.AppleTeamID == "" || p.AppleKeyID == "") {
+			return fmt.Errorf("%s cannot be enabled without a team id and key id", p.DisplayName)
 		}
 	}
 	_, err := Pool.Exec(ctx, `UPDATE _auth_provider SET enabled = $2, _updated_at = NOW() WHERE slug = $1`, slug, enabled)
@@ -249,7 +296,11 @@ func DeleteAuthProvider(ctx context.Context, slug string) error {
 	if _, err := tx.Exec(ctx, `DELETE FROM _auth_provider WHERE slug = $1`, slug); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM _property WHERE key = $1`, AuthProviderClientIDPropertyKey(slug)); err != nil {
+	if _, err := tx.Exec(ctx, `DELETE FROM _property WHERE key = ANY($1)`, []string{
+		AuthProviderClientIDPropertyKey(slug),
+		AuthProviderTeamIDPropertyKey(slug),
+		AuthProviderKeyIDPropertyKey(slug),
+	}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
