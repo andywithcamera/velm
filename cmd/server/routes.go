@@ -258,5 +258,17 @@ func registerRoutes() {
 	http.Handle("/settings/security/unlink", withAuth(authz.PermissionView, http.HandlerFunc(handleSecurityUnlink)))
 	http.Handle("/auth/oidc/{slug}/start", security.RequestLog(http.HandlerFunc(handleOIDCStart)))
 	http.Handle("/auth/oidc/{slug}/callback", security.RequestLog(http.HandlerFunc(handleOIDCCallback)))
+	// Passkey ceremonies (issue #391). Public like the OIDC routes, because the
+	// point is to sign in without a session. CSRF is still enforced: the login
+	// page issues a token, and a forged "sign me in as someone else" ceremony
+	// is exactly what login CSRF is.
+	http.Handle("/auth/passkey/begin", security.RequestLog(auth.RequireCSRF(http.HandlerFunc(handlePasskeyLoginBegin), store)))
+	http.Handle("/auth/passkey/finish", security.RequestLog(auth.RequireCSRF(http.HandlerFunc(handlePasskeyLoginFinish), store)))
+	// Passkey management lives behind the normal signed-in surface, so there is
+	// one place that decides whether the caller may change their own account.
+	http.Handle("/settings/security/passkeys/begin", withAuth(authz.PermissionView, http.HandlerFunc(handlePasskeyRegisterBegin)))
+	http.Handle("/settings/security/passkeys/finish", withAuth(authz.PermissionView, http.HandlerFunc(handlePasskeyRegisterFinish)))
+	http.Handle("/settings/security/passkeys/rename", withAuth(authz.PermissionView, http.HandlerFunc(handlePasskeyRename)))
+	http.Handle("/settings/security/passkeys/delete", withAuth(authz.PermissionView, http.HandlerFunc(handlePasskeyDelete)))
 	http.Handle("/login/", security.RequestLog(http.HandlerFunc(handleLoginPage)))
 }

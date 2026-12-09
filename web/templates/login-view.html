@@ -19,6 +19,19 @@
       </div>
     {{end}}
 
+    {{if .PasskeyLoginEnabled}}
+      <div class="ui-stack" data-passkey-login data-next="{{.LoginNext}}">
+        <button
+            type="button"
+            class="ui-btn ui-btn-primary"
+            id="passkey-sign-in-button"
+        >
+            Sign in with a passkey
+        </button>
+        <p class="ui-field-help" id="passkey-login-status" role="status" aria-live="polite"></p>
+      </div>
+    {{end}}
+
     {{if .PasswordLoginEnabled}}
     <form
         method="POST"

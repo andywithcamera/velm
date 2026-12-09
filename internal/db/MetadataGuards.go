@@ -49,6 +49,7 @@ var protectedTableNames = map[string]bool{
 	"_auth_setting":         true,
 	"_auth_provider":        true,
 	"_user_identity":        true,
+	"_user_credential":      true,
 	"base_counters":         true,
 }
 
@@ -69,6 +70,7 @@ var adminOnlyTableNames = map[string]bool{
 	"_auth_setting":     true,
 	"_auth_provider":    true,
 	"_user_identity":    true,
+	"_user_credential":  true,
 }
 
 var immutableTableNames = map[string]bool{

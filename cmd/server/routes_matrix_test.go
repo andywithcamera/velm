@@ -58,7 +58,13 @@ var routeAccess = map[string]accessClass{
 	// verifying the id_token against the provider's published keys.
 	"/auth/oidc/{slug}/start":    accessPublic,
 	"/auth/oidc/{slug}/callback": accessPublic,
-	"/api/monitor/client":        accessPublic,
+	// Passkey ceremonies are public for the same reason as the federated
+	// redirect: the visitor has no session yet. The ceremony authorises itself
+	// by a challenge held in the session and consumed on first use, and CSRF is
+	// enforced on both, so "sign me in as someone else" is refused.
+	"/auth/passkey/begin":  accessPublic,
+	"/auth/passkey/finish": accessPublic,
+	"/api/monitor/client":  accessPublic,
 	// The observability webhook authenticates by HMAC signature in the handler,
 	// so the route itself carries no session or permission gate.
 	"/api/observability/webhook": accessPublic,
@@ -181,6 +187,12 @@ var routeAccess = map[string]accessClass{
 	// view permission is the whole guard.
 	"/settings/security":        accessView,
 	"/settings/security/unlink": accessView,
+	// Passkey management: a person changing their own account, so the same
+	// session gate the rest of Settings uses (issue #391).
+	"/settings/security/passkeys/begin":  accessView,
+	"/settings/security/passkeys/finish": accessView,
+	"/settings/security/passkeys/rename": accessView,
+	"/settings/security/passkeys/delete": accessView,
 
 	// Admin: identity, roles, providers, scripts and audit surfaces.
 	"/admin/access":                                 accessAdmin,
