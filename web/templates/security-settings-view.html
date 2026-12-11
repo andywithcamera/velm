@@ -19,6 +19,97 @@
       <div class="ui-alert ui-alert-danger"><p>{{.ErrorMessage}}</p></div>
     {{end}}
 
+    <h3 class="ui-subtitle">Passkeys</h3>
+    <p class="ui-section-copy">
+      A passkey signs you in with Touch ID, Face ID, Windows Hello or a security
+      key. The key never leaves your device; Velm only stores its public half.
+    </p>
+
+    {{if not .PasskeysAvailable}}
+      <div class="ui-alert ui-alert-warning" role="status">
+        <p>Passkeys are not configured on this instance, so none can be added here.</p>
+      </div>
+    {{else}}
+      {{if not .PasskeyLoginEnabled}}
+        <div class="ui-alert ui-alert-warning" role="status">
+          <p>
+            Passkey sign-in is turned off for this instance. Your passkeys stay
+            registered, but cannot be used to sign in until an administrator
+            enables it under Authentication.
+          </p>
+        </div>
+      {{end}}
+
+      {{if .Passkeys}}
+        <table class="ui-table">
+          <thead>
+            <tr>
+              <th scope="col">Name</th>
+              <th scope="col">Added</th>
+              <th scope="col">Last used</th>
+              <th scope="col">Storage</th>
+              <th scope="col"><span class="sr-only">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            {{range .Passkeys}}
+              <tr>
+                <td>
+                  <form method="POST" action="/settings/security/passkeys/rename" class="ui-stack" style="gap: 0.25rem;">
+                    <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                    <input type="hidden" name="credential_id" value="{{.ID}}">
+                    <label class="sr-only" for="passkey-label-{{.ID}}">Passkey name</label>
+                    <input
+                      class="ui-input"
+                      id="passkey-label-{{.ID}}"
+                      name="label"
+                      value="{{.Label}}"
+                      maxlength="80"
+                    >
+                    <button type="submit" class="ui-btn ui-btn-secondary ui-btn-sm">Rename</button>
+                  </form>
+                </td>
+                <td>{{.CreatedAt}}</td>
+                <td>{{if .LastUsedAt}}{{.LastUsedAt}}{{else}}Never{{end}}</td>
+                <td>{{if .BackedUp}}Synced{{else}}This device only{{end}}</td>
+                <td>
+                  {{if and $.PasskeyIsOnlyMethod (eq $.PasskeyCount 1)}}
+                    <button type="button" class="ui-btn ui-btn-danger ui-btn-sm" disabled title="This is the only way to sign in to this account.">Remove</button>
+                  {{else}}
+                    <form method="POST" action="/settings/security/passkeys/delete">
+                      <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                      <input type="hidden" name="credential_id" value="{{.ID}}">
+                      <button type="submit" class="ui-btn ui-btn-danger ui-btn-sm">Remove</button>
+                    </form>
+                  {{end}}
+                </td>
+              </tr>
+            {{end}}
+          </tbody>
+        </table>
+      {{else}}
+        <p class="ui-section-copy">No passkey is registered to this account yet.</p>
+      {{end}}
+
+      <form id="passkey-add-form" class="ui-stack" style="max-width: 28rem;">
+        <div class="ui-field">
+          <label for="passkey-new-label" class="ui-field-label">Name this passkey (optional)</label>
+          <input
+            class="ui-input"
+            id="passkey-new-label"
+            name="label"
+            maxlength="80"
+            placeholder="iPhone, YubiKey, laptop"
+          >
+          <p class="ui-field-help">A name lets you tell your keys apart later.</p>
+        </div>
+        <div class="ui-form-actions">
+          <button type="submit" class="ui-btn ui-btn-primary" id="passkey-add-button">Add a passkey</button>
+        </div>
+        <p class="ui-field-help" id="passkey-add-status" role="status" aria-live="polite"></p>
+      </form>
+    {{end}}
+
     <h3 class="ui-subtitle">Linked accounts</h3>
     {{if .Identities}}
       <table class="ui-table">

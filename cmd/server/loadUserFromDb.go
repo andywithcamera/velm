@@ -56,3 +56,22 @@ SELECT COALESCE((
 	LIMIT 1
 ), 'viewer')
 `
+
+// loadUserByIDFromDB is the passkey path's equivalent: an assertion identifies
+// the user by credential, not by email, so the lookup is by id and the role
+// query stays the same one the password and federated paths use.
+func loadUserByIDFromDB(userID string) (User, error) {
+	ctx := context.Background()
+	var user User
+	err := db.Pool.QueryRow(ctx,
+		`SELECT u._id::text, u.name, u.email FROM _user u WHERE u._id::text = $1 LIMIT 1`,
+		userID,
+	).Scan(&user.ID, &user.Name, &user.Email)
+	if err != nil {
+		return User{}, fmt.Errorf("failed to load user from DB: %w", err)
+	}
+	if err := db.Pool.QueryRow(ctx, effectivePrimaryUserRoleNameQuery, user.ID).Scan(&user.Role); err != nil {
+		return User{}, fmt.Errorf("failed to load effective user role: %w", err)
+	}
+	return user, nil
+}

@@ -16,13 +16,21 @@ import (
 var securityStatusMessages = map[string]string{
 	"linked":   "Sign-in method linked.",
 	"unlinked": "Sign-in method removed.",
+	// Passkey messages (issue #391) share this page and this map: one page,
+	// one place that turns a status code into a sentence.
+	"passkey_added":   passkeyStatusMessages["passkey_added"],
+	"passkey_renamed": passkeyStatusMessages["passkey_renamed"],
+	"passkey_removed": passkeyStatusMessages["passkey_removed"],
 }
 
 var securityErrorMessages = map[string]string{
-	"identity_taken": "That provider account is already linked to a different Velm account.",
-	"link_failed":    "That sign-in method could not be linked. Try again.",
-	"last_method":    "This is the only way to sign in to this account, so it cannot be removed.",
-	"not_found":      "That linked account was not found on your account.",
+	"identity_taken":  "That provider account is already linked to a different Velm account.",
+	"link_failed":     "That sign-in method could not be linked. Try again.",
+	"last_method":     "This is the only way to sign in to this account, so it cannot be removed.",
+	"not_found":       "That linked account was not found on your account.",
+	"passkey_failed":  passkeyErrorMessages["passkey_failed"],
+	"passkey_exists":  passkeyErrorMessages["passkey_exists"],
+	"passkey_missing": passkeyErrorMessages["passkey_missing"],
 }
 
 func handleSecuritySettingsPage(w http.ResponseWriter, r *http.Request) {
@@ -63,11 +71,39 @@ func handleSecuritySettingsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	credentials, err := db.ListUserCredentials(ctx, userID)
+	if err != nil {
+		http.Error(w, "Failed to load passkeys", http.StatusInternalServerError)
+		return
+	}
+	// The instance switch decides whether a new passkey may be registered here,
+	// and the relying party config decides whether this instance can do
+	// WebAuthn at all. Both are shown rather than hidden: a button that fails
+	// with no explanation is worse than a sentence saying why.
+	authSettings, err := db.LoadAuthSettings(ctx)
+	if err != nil {
+		http.Error(w, "Failed to load authentication settings", http.StatusInternalServerError)
+		return
+	}
+	svc, svcErr := getPasskeyService()
+
 	data := newViewData(w, r, "/settings/security", "Security", "Account")
 	data["View"] = "security-settings"
 	data["Identities"] = identities
 	data["LinkableProviders"] = linkable
 	data["HasPassword"] = hasPassword
+	data["Passkeys"] = credentials
+	data["PasskeyLoginEnabled"] = authSettings.PasskeyLoginEnabled
+	data["PasskeysAvailable"] = svcErr == nil
+	data["PasskeyRPID"] = ""
+	if svc != nil {
+		data["PasskeyRPID"] = svc.RPID()
+	}
+	// Whether removing a passkey would lock the person out. The handler that
+	// deletes also enforces this; the flag only decides whether to show the
+	// button, so the two can never disagree about the read.
+	data["PasskeyIsOnlyMethod"] = !hasPassword && len(identities) == 0 && len(credentials) <= 1
+	data["PasskeyCount"] = len(credentials)
 	data["StatusMessage"] = securityStatusMessages[strings.TrimSpace(r.URL.Query().Get("status"))]
 	data["ErrorMessage"] = securityErrorMessages[strings.TrimSpace(r.URL.Query().Get("error"))]
 
