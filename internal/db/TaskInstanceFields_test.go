@@ -14,6 +14,14 @@ func TestInstanceDescription(t *testing.T) {
 		{"empty body falls back to the definition", map[string]any{"body": "   "}, "Produce a patch artifact on a branch."},
 		{"body leads, purpose follows", map[string]any{"body": "Add delta sync to the importer."},
 			"Add delta sync to the importer.\n\nProduce a patch artifact on a branch."},
+		// The catalogue's order form declares "description", not "body".
+		// Reading only body left every order showing the blurb (#398).
+		{"description leads, purpose follows", map[string]any{"description": "Homepage 500s."},
+			"Homepage 500s.\n\nProduce a patch artifact on a branch."},
+		{"description wins over body", map[string]any{"description": "The ask.", "body": "The old ask."},
+			"The ask.\n\nProduce a patch artifact on a branch."},
+		{"empty description falls back to body", map[string]any{"description": "  ", "body": "The old ask."},
+			"The old ask.\n\nProduce a patch artifact on a branch."},
 		{"non-string body is ignored", map[string]any{"body": 42}, "Produce a patch artifact on a branch."},
 	}
 	for _, tc := range cases {
@@ -26,6 +34,9 @@ func TestInstanceDescription(t *testing.T) {
 
 	if got := instanceDescription(&TaskDefinition{}, map[string]any{"body": "Only the ask."}); got != "Only the ask." {
 		t.Fatalf("body without a definition description: got %q", got)
+	}
+	if got := instanceDescription(&TaskDefinition{}, map[string]any{"description": "Only the ask."}); got != "Only the ask." {
+		t.Fatalf("description without a definition description: got %q", got)
 	}
 	if got := instanceDescription(nil, map[string]any{"body": "x"}); got != "" {
 		t.Fatalf("nil definition: got %q", got)
@@ -76,6 +87,7 @@ func TestInstancePlannedStart(t *testing.T) {
 
 func TestDescriptionIsEngineAuthored(t *testing.T) {
 	def := &TaskDefinition{Description: "Run the suite against a specific commit."}
+	inputs := map[string]any{"description": "Check the release candidate."}
 	cases := []struct {
 		current string
 		want    bool
@@ -84,15 +96,21 @@ func TestDescriptionIsEngineAuthored(t *testing.T) {
 		{"   ", true},
 		{"Run the suite against a specific commit.", true},
 		{"Run the suite against a specific commit.  ", true},
+		// The composition the current inputs produce is still the engine's own
+		// text, so a re-bind may refresh it (#398).
+		{"Check the release candidate.\n\nRun the suite against a specific commit.", true},
 		{"Mine: run only the tenant tests.", false},
 	}
 	for _, tc := range cases {
-		if got := descriptionIsEngineAuthored(tc.current, def); got != tc.want {
+		if got := descriptionIsEngineAuthored(tc.current, def, inputs); got != tc.want {
 			t.Fatalf("current %q: got %v want %v", tc.current, got, tc.want)
 		}
 	}
-	if !descriptionIsEngineAuthored("", nil) {
+	if !descriptionIsEngineAuthored("", nil, nil) {
 		t.Fatal("empty description is always fillable")
+	}
+	if descriptionIsEngineAuthored("something", nil, nil) {
+		t.Fatal("a description with no definition behind it is not the engine's to overwrite")
 	}
 }
 

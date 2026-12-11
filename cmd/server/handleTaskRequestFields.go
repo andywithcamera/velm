@@ -14,6 +14,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 
 	"velm/internal/db"
@@ -24,25 +25,23 @@ import (
 // synthetic password field: inputs are not columns, so field rules neither see
 // nor strip them.
 func injectTaskRequestFormFields(ctx context.Context, request db.TaskRequestView, columns []db.Column, configs map[string]formFieldConfig, values map[string]string) ([]db.Column, map[string]formFieldConfig, map[string]string) {
-	synthetic := taskRequestFormColumns(request, columns)
+	synthetic, sources := taskRequestFormColumns(request, columns, values)
 	if len(synthetic) == 0 {
 		return columns, configs, values
 	}
 	built := buildFormFieldConfigs(ctx, db.TaskTableName, synthetic, nil)
-	helpText := make(map[string]string, len(request.InputFields))
-	fieldValues := make(map[string]string, len(request.InputFields))
+	source := make(map[string]db.TaskRequestInputField, len(request.InputFields))
 	for _, field := range request.InputFields {
-		name := strings.TrimSpace(field.Name)
-		helpText[name] = field.HelpText
-		fieldValues[name] = field.Value
+		source[strings.TrimSpace(field.Name)] = field
 	}
 	for _, column := range synthetic {
+		field := source[sources[column.NAME]]
 		cfg := built[column.NAME]
 		cfg.ReadOnly = true
 		cfg.Synthetic = true
-		cfg.HelpText = helpText[column.NAME]
+		cfg.HelpText = field.HelpText
 		configs[column.NAME] = cfg
-		values[column.NAME] = fieldValues[column.NAME]
+		values[column.NAME] = field.Value
 	}
 	return append(synthetic, columns...), configs, values
 }
@@ -50,26 +49,45 @@ func injectTaskRequestFormFields(ctx context.Context, request db.TaskRequestView
 // taskRequestFormColumns turns a task's inputs into read-only form columns.
 // Values with no schema entry become plain text, in alphabetical order after
 // the declared ones, so a predecessor's output is still readable.
-func taskRequestFormColumns(request db.TaskRequestView, existing []db.Column) []db.Column {
+//
+// The second return maps each synthetic column's name to the input it came
+// from, because a colliding input is renamed rather than dropped.
+func taskRequestFormColumns(request db.TaskRequestView, existing []db.Column, current map[string]string) ([]db.Column, map[string]string) {
 	if len(request.InputFields) == 0 {
-		return nil
+		return nil, nil
 	}
 	taken := make(map[string]bool, len(existing))
+	columnValue := make(map[string]string, len(existing))
 	for _, column := range existing {
-		taken[strings.ToLower(strings.TrimSpace(column.NAME))] = true
+		key := strings.ToLower(strings.TrimSpace(column.NAME))
+		taken[key] = true
+		if current != nil {
+			columnValue[key] = current[column.NAME]
+		}
 	}
 	columns := make([]db.Column, 0, len(request.InputFields))
+	sources := make(map[string]string, len(request.InputFields))
 	for _, field := range request.InputFields {
 		name := strings.TrimSpace(field.Name)
-		// A definition may declare an input named "title". The record's own
-		// column wins: two fields with one name read as a bug, and the column
-		// is the one the doer can actually act on.
-		if name == "" || taken[strings.ToLower(name)] {
+		if name == "" {
 			continue
 		}
+		// A definition may declare an input named "title" or "description".
+		// The record's own column wins when it already carries this input's
+		// value, because two fields with one name read as a bug.
+		if taken[strings.ToLower(name)] {
+			if inputFoldedIntoColumn(strings.TrimSpace(field.Value), columnValue[strings.ToLower(name)]) {
+				continue
+			}
+			// The column holds something else, so the input is renamed and
+			// shown beside it: an input that silently vanishes is worse than
+			// an awkward second field (#398).
+			name = uniqueFieldName(name+"_request", taken)
+		}
+		taken[strings.ToLower(name)] = true
 		label := strings.TrimSpace(field.Label)
 		if label == "" {
-			label = name
+			label = strings.TrimSpace(field.Name)
 		}
 		columns = append(columns, db.Column{
 			NAME:        name,
@@ -79,8 +97,36 @@ func taskRequestFormColumns(request db.TaskRequestView, existing []db.Column) []
 			IS_READONLY: true,
 			CHOICES:     field.Choices,
 		})
+		sources[name] = strings.TrimSpace(field.Name)
 	}
-	return columns
+	return columns, sources
+}
+
+// inputFoldedIntoColumn reports whether the record's column already shows this
+// input's value, which makes a second field redundant.
+//
+// Equality alone is too strict: instanceDescription composes the ask followed
+// by the definition's purpose, so a description column filled from this input
+// carries more than the input does. The ask leads that composition, which is
+// what the prefix check reads.
+func inputFoldedIntoColumn(inputValue, columnValue string) bool {
+	columnValue = strings.TrimSpace(columnValue)
+	if inputValue == "" {
+		// Nothing to show, and the column may well hold the definition's
+		// purpose: an empty read-only field adds no information.
+		return true
+	}
+	return columnValue == inputValue || strings.HasPrefix(columnValue, inputValue)
+}
+
+// uniqueFieldName keeps a renamed synthetic field distinct from every column
+// already on the form.
+func uniqueFieldName(base string, taken map[string]bool) string {
+	name := base
+	for i := 2; taken[strings.ToLower(name)]; i++ {
+		name = base + "_" + strconv.Itoa(i)
+	}
+	return name
 }
 
 // taskRequestColumnDataType picks the control. It is deliberately conservative:

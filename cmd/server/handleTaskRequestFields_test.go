@@ -19,7 +19,7 @@ func TestTaskRequestFormColumnsAreReadOnly(t *testing.T) {
 		db.TaskRequestInputField{Name: "detail", Label: "Describe it", DataType: "long_text", Value: "test", Declared: true},
 	)
 
-	columns := taskRequestFormColumns(view, nil)
+	columns, _ := taskRequestFormColumns(view, nil, nil)
 	if len(columns) != 2 {
 		t.Fatalf("columns = %+v", columns)
 	}
@@ -39,19 +39,73 @@ func TestTaskRequestFormColumnsAreReadOnly(t *testing.T) {
 	}
 }
 
-// A definition may declare an input named "title". The record's own column
-// wins: two fields with one name read as a bug.
-func TestTaskRequestFormColumnsSkipColumnCollisions(t *testing.T) {
+// A definition may declare an input named "title". When the record's own
+// column already carries that input's value, the input is folded into it: two
+// fields with one name read as a bug.
+func TestTaskRequestFormColumnsFoldInputsTheColumnAlreadyShows(t *testing.T) {
 	existing := []db.Column{{NAME: "title", DATA_TYPE: "text"}, {NAME: "description", DATA_TYPE: "long_text"}}
+	current := map[string]string{
+		"title":       "Test",
+		"description": "The importer drops rows.\n\nProduce a patch artifact.",
+	}
 	view := taskRequestViewForFields(
 		db.TaskRequestInputField{Name: "title", DataType: "text", Value: "Test", Declared: true},
-		db.TaskRequestInputField{Name: "Description", DataType: "text", Value: "test", Declared: true},
+		db.TaskRequestInputField{Name: "Description", Label: "Describe it", DataType: "long_text",
+			Value: "The importer drops rows.", Declared: true},
 		db.TaskRequestInputField{Name: "summary", DataType: "text", Declared: true},
 	)
 
-	columns := taskRequestFormColumns(view, existing)
+	columns, sources := taskRequestFormColumns(view, existing, current)
 	if len(columns) != 1 || columns[0].NAME != "summary" {
 		t.Fatalf("columns = %+v, want only summary", columns)
+	}
+	if sources["summary"] != "summary" {
+		t.Fatalf("sources = %+v", sources)
+	}
+}
+
+// A colliding input whose value the column does not carry is renamed, not
+// dropped: #398 shipped because "description" went to a column that showed
+// the definition's blurb, so the requester's words appeared nowhere.
+func TestTaskRequestFormColumnsKeepCollidingInputsTheColumnDoesNotShow(t *testing.T) {
+	existing := []db.Column{{NAME: "description", DATA_TYPE: "long_text"}}
+	current := map[string]string{"description": "Produce a patch artifact on a branch."}
+	view := taskRequestViewForFields(
+		db.TaskRequestInputField{Name: "description", Label: "Describe it", DataType: "long_text",
+			Value: "The importer drops rows after a retry.", Declared: true},
+	)
+
+	columns, sources := taskRequestFormColumns(view, existing, current)
+	if len(columns) != 1 {
+		t.Fatalf("columns = %+v, want the input kept", columns)
+	}
+	if columns[0].NAME != "description_request" {
+		t.Fatalf("name = %q, want description_request so it cannot clash", columns[0].NAME)
+	}
+	if columns[0].LABEL != "Describe it" {
+		t.Fatalf("label = %q, want the declaration's label", columns[0].LABEL)
+	}
+	if sources[columns[0].NAME] != "description" {
+		t.Fatalf("sources = %+v, want the synthetic name mapped to the input", sources)
+	}
+}
+
+// A renamed input must not collide with a real column that already has the
+// derived name.
+func TestTaskRequestFormColumnsRenameAvoidsATakenName(t *testing.T) {
+	existing := []db.Column{
+		{NAME: "description", DATA_TYPE: "long_text"},
+		{NAME: "description_request", DATA_TYPE: "text"},
+		{NAME: "description_request_2", DATA_TYPE: "text"},
+	}
+	current := map[string]string{"description": "blurb"}
+	view := taskRequestViewForFields(
+		db.TaskRequestInputField{Name: "description", Value: "the ask", Declared: true},
+	)
+
+	columns, _ := taskRequestFormColumns(view, existing, current)
+	if len(columns) != 1 || columns[0].NAME != "description_request_3" {
+		t.Fatalf("columns = %+v, want description_request_3", columns)
 	}
 }
 
@@ -85,7 +139,8 @@ func TestTaskRequestFormColumnsPickTheControl(t *testing.T) {
 }
 
 func TestTaskRequestFormColumnsEmpty(t *testing.T) {
-	if columns := taskRequestFormColumns(db.TaskRequestView{}, nil); columns != nil {
-		t.Fatalf("columns = %+v, want nil", columns)
+	columns, sources := taskRequestFormColumns(db.TaskRequestView{}, nil, nil)
+	if columns != nil || sources != nil {
+		t.Fatalf("columns = %+v sources = %+v, want nil", columns, sources)
 	}
 }

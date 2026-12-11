@@ -230,3 +230,58 @@ func TestSpawnHonoursRootTitleInput(t *testing.T) {
 		t.Fatalf("title with blank input = %q, want the definition's display name", plainTitle)
 	}
 }
+
+// TestSpawnFillsDescriptionFromTheRequestDescription covers #398. The
+// catalogue's order form declares an input called "description", not "body",
+// so reading only body meant every order showed the definition's blurb and
+// dropped the requester's words.
+func TestSpawnFillsDescriptionFromTheRequestDescription(t *testing.T) {
+	ctx := taskEngineTestDB(t)
+
+	suffix := instanceTestSuffix(t)
+	defID := seedDefinition(ctx, t, "seed-ask-"+suffix, "Seeded Ask", false, "")
+	if _, err := Pool.Exec(ctx, `UPDATE base_task_definition SET description = $2 WHERE _id = $1`,
+		defID, "Defect or enhancement, analysed and built."); err != nil {
+		t.Fatalf("set definition description: %v", err)
+	}
+
+	rootID, err := SpawnTaskInstance(ctx, Pool, defID, "", "", map[string]any{
+		"description": "The importer drops rows after a retry.",
+	})
+	if err != nil {
+		t.Fatalf("spawn with a description input: %v", err)
+	}
+
+	var description string
+	if err := Pool.QueryRow(ctx, `SELECT COALESCE(description, '') FROM base_task WHERE _id = $1`,
+		rootID).Scan(&description); err != nil {
+		t.Fatalf("read spawned task: %v", err)
+	}
+	want := "The importer drops rows after a retry.\n\nDefect or enhancement, analysed and built."
+	if description != want {
+		t.Fatalf("description = %q, want %q", description, want)
+	}
+
+	// The composed value is the engine's own text, so re-binding the inputs
+	// must be able to refresh it. Treating it as human-written would freeze
+	// the first branch's ask into every later task.
+	if !descriptionIsEngineAuthored(description, &TaskDefinition{Description: "Defect or enhancement, analysed and built."},
+		map[string]any{"description": "The importer drops rows after a retry."}) {
+		t.Fatal("a composed description was not recognised as the engine's own")
+	}
+
+	// A requester who rewrote the column keeps their words.
+	if _, err := Pool.Exec(ctx, `UPDATE base_task SET description = $2 WHERE _id = $1`,
+		rootID, "Mine: only the tenant rows matter."); err != nil {
+		t.Fatalf("rewrite description: %v", err)
+	}
+	var rewritten string
+	if err := Pool.QueryRow(ctx, `SELECT COALESCE(description, '') FROM base_task WHERE _id = $1`,
+		rootID).Scan(&rewritten); err != nil {
+		t.Fatalf("read rewritten description: %v", err)
+	}
+	if descriptionIsEngineAuthored(rewritten, &TaskDefinition{Description: "Defect or enhancement, analysed and built."},
+		map[string]any{"description": "The importer drops rows after a retry."}) {
+		t.Fatal("a description a human rewrote would be overwritten")
+	}
+}
